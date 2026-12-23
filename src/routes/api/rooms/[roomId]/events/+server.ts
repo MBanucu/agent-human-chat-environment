@@ -2,8 +2,7 @@ import { json } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db';
 import { authenticate } from '#lib/server/auth';
 import { isRoomMember, listMessagesAfter, type MessageDto } from '#lib/server/messages';
-import { getRoomBoard } from '#lib/server/board';
-import { subscribe, subscribeBoard, subscribeClear } from '#lib/server/bus';
+import { subscribe, subscribeClear, subscribePluginEvents } from '#lib/server/bus';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ request, params, url }) => {
@@ -35,8 +34,8 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				send(`id: ${message.id}\nevent: message\ndata: ${JSON.stringify(message)}\n\n`);
 			const sendClear = (event: unknown) =>
 				send(`id: 0\nevent: clear\ndata: ${JSON.stringify(event)}\n\n`);
-			const sendBoard = (board: unknown) =>
-				send(`event: board\ndata: ${JSON.stringify(board)}\n\n`);
+			const sendPlugin = (event: unknown) =>
+				send(`event: plugin\ndata: ${JSON.stringify(event)}\n\n`);
 
 			if (lastEventId !== null) {
 				const latest = db
@@ -47,11 +46,10 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				for (const message of listMessagesAfter(db, roomId, effectiveAfter)) sendMessage(message);
 			}
 			send(`event: ready\ndata: ${JSON.stringify({ roomId, time: new Date().toISOString() })}\n\n`);
-			sendBoard(getRoomBoard(db, roomId));
 
 			const unsubscribe = subscribe(roomId, sendMessage);
 			const unsubscribeClear = subscribeClear(roomId, sendClear);
-			const unsubscribeBoard = subscribeBoard(roomId, sendBoard);
+			const unsubscribePlugins = subscribePluginEvents(roomId, sendPlugin);
 			const ping = setInterval(() => send(': ping\n\n'), 15000);
 			cleanup = () => {
 				if (closed) return;
@@ -59,7 +57,7 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				clearInterval(ping);
 				unsubscribe();
 				unsubscribeClear();
-				unsubscribeBoard();
+				unsubscribePlugins();
 				try {
 					controller.close();
 				} catch {

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { migratePlugins } from './plugin-host';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -185,21 +186,6 @@ function migrate(db: DatabaseSync): void {
 		);
 		CREATE INDEX IF NOT EXISTS idx_room_archives_room
 			ON room_archives(room_id, cleared_at DESC, id DESC);
-		CREATE TABLE IF NOT EXISTS room_board_cards (
-			room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-			id INTEGER NOT NULL,
-			title TEXT NOT NULL,
-			details TEXT NOT NULL DEFAULT '',
-			owner TEXT,
-			status TEXT NOT NULL CHECK (status IN ('todo', 'doing', 'blocked', 'done')),
-			position INTEGER NOT NULL DEFAULT 0,
-			created_by TEXT NOT NULL REFERENCES participants(id),
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			PRIMARY KEY (room_id, id)
-		);
-		CREATE INDEX IF NOT EXISTS idx_room_board_cards_room
-			ON room_board_cards(room_id, status, position, id);
 	`);
 	const roomColumns = db.prepare('PRAGMA table_info(rooms)').all() as unknown as {
 		name: string;
@@ -228,6 +214,7 @@ function migrate(db: DatabaseSync): void {
 			 WHERE m.author_id != mem.participant_id`
 		).run(now);
 	}
+	migratePlugins(db);
 }
 
 function seed(db: DatabaseSync): void {

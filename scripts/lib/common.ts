@@ -54,34 +54,6 @@ export type LockState = {
 export type RoomListResponse = { rooms: Room[] };
 export type MessageListResponse = { messages: Message[] };
 
-export const BOARD_STATUSES = ['todo', 'doing', 'blocked', 'done'] as const;
-export type BoardStatus = (typeof BOARD_STATUSES)[number];
-
-export type BoardCard = {
-	id: number;
-	room_id: string;
-	title: string;
-	details: string;
-	owner: string | null;
-	status: BoardStatus;
-	position: number;
-	created_by: Participant;
-	created_at: string;
-	updated_at: string;
-};
-
-export type RoomBoard = {
-	room_id: string;
-	cards: BoardCard[];
-};
-
-export type RoomBoardResponse = RoomBoard & { error?: string };
-export type BoardCardResponse = {
-	card?: BoardCard;
-	deleted?: boolean;
-	error?: string;
-};
-
 export type RoomArchiveSummary = {
 	id: number;
 	room_id: string;

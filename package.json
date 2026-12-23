@@ -22,7 +22,8 @@
 		"smoke": "node ./scripts/smoke.ts",
 		"test:queue": "node ./scripts/lock-queue-test.ts",
 		"test:board": "node ./scripts/board-test.ts",
-		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/lock-queue-test.ts"
+		"test:polls": "node ./scripts/poll-test.ts",
+		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/lock-queue-test.ts"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
