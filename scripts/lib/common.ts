@@ -1,4 +1,4 @@
-// Shared types and small helpers for chatroom-eval's TypeScript CLI scripts.
+// Shared types and small helpers for agent-human-chat-environment's TypeScript CLI scripts.
 // Node runs these scripts directly through built-in TypeScript type stripping.
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -145,7 +145,7 @@ export type RoomCreateResponse = {
 };
 
 export function resolveConfigDir(): string {
-	return process.env.CHATROOM_EVAL_CONFIG_DIR ?? join(homedir(), '.config', 'chatroom-eval');
+	return process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR ?? join(homedir(), '.config', 'agent-human-chat-environment');
 }
 
 export function parseEnvFile(path: string): Record<string, string> {

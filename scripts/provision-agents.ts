@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Create agent participants for chatroom-eval and write each token to a mode-600 file.
-// Usage: source ~/.config/chatroom-eval/chatroom-eval.env && node scripts/provision-agents.ts [name...]
+// Create agent participants for agent-human-chat-environment and write each token to a mode-600 file.
+// Usage: source ~/.config/agent-human-chat-environment/agent-human-chat-environment.env && node scripts/provision-agents.ts [name...]
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ type RoomRow = { id: string; slug: string };
 type ParticipantRow = { id: string };
 
 const configDir = resolveConfigDir();
-const envFile = process.env.CHATROOM_EVAL_ENV ?? join(configDir, 'chatroom-eval.env');
+const envFile = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_ENV ?? join(configDir, 'agent-human-chat-environment.env');
 const fileEnv = existsSync(envFile) ? parseEnvFile(envFile) : {};
 const dbPath =
 	process.env.DATABASE_PATH ?? fileEnv.DATABASE_PATH ?? join(process.cwd(), 'data', 'chatroom.db');

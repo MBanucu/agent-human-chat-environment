@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Automated FIFO lock-queue and expiry test for chatroom-eval.
+// Automated FIFO lock-queue and expiry test for agent-human-chat-environment.
 // Requires a running service with the seeded agent plus a provisioned freebuff-1 token.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,11 +15,11 @@ import {
 	type RoomLock
 } from './lib/common.ts';
 
-const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
 const tokenDir = join(configDir, 'agents');
 const envFile =
-	process.env.CHATROOM_EVAL_ENV ?? join(configDir, 'chatroom-eval.env');
+	process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_ENV ?? join(configDir, 'agent-human-chat-environment.env');
 const env = parseEnvFile(envFile);
 const seededName = env.AGENT_USERNAME ?? 'hermes';
 const seededToken = env.AGENT_TOKEN;

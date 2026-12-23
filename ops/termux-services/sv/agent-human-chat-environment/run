@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# termux-services runit service: chatroom-eval SvelteKit/Node server.
+# termux-services runit service: agent-human-chat-environment SvelteKit/Node server.
 # Loopback only on port 18084; exposes no Serve/Funnel mapping on its own.
 set -eu
 exec 2>&1
@@ -9,11 +9,11 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 PATH="$PREFIX/bin:$PATH"
 export HOME PREFIX PATH
 
-APP_DIR="$HOME/projects/chatroom-eval"
-ENV_FILE="$HOME/.config/chatroom-eval/chatroom-eval.env"
+APP_DIR="$HOME/projects/agent-human-chat-environment"
+ENV_FILE="$HOME/.config/agent-human-chat-environment/agent-human-chat-environment.env"
 
 if [ ! -f "$ENV_FILE" ]; then
-  echo "[chatroom-eval] missing env file: $ENV_FILE" >&2
+  echo "[agent-human-chat-environment] missing env file: $ENV_FILE" >&2
   exit 1
 fi
 

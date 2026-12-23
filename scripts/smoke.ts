@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// End-to-end smoke test for chatroom-eval. Run against a live service:
+// End-to-end smoke test for agent-human-chat-environment. Run against a live service:
 //   npm run smoke
 import { join } from 'node:path';
 import {
@@ -95,10 +95,10 @@ type SmokeFork = {
 	error?: string;
 };
 
-const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
 const envFile =
-	process.env.CHATROOM_EVAL_ENV ?? join(configDir, 'chatroom-eval.env');
+	process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_ENV ?? join(configDir, 'agent-human-chat-environment.env');
 
 const env = parseEnvFile(envFile);
 const agentToken = env.AGENT_TOKEN;
