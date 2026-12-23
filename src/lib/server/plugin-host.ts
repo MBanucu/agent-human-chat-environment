@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { publishPluginEvent } from './bus';
-import type { ChatPlugin, PluginManifest, PluginRequestContext } from './plugin-contract';
+import { publishPluginEvent, publishPluginSettingsChanged } from './bus';
+import type { ChatPlugin, PluginRequestContext, PluginState } from './plugin-contract';
 
 type PluginModule = { default: ChatPlugin };
 
@@ -34,17 +34,51 @@ const orderedPlugins = [...plugins.values()].sort(
 	(a, b) => a.order - b.order || a.name.localeCompare(b.name)
 );
 
-export function listPlugins(): PluginManifest[] {
+export function listPlugins(db: DatabaseSync): PluginState[] {
+	const rows = db.prepare('SELECT plugin_id, enabled FROM plugin_settings').all() as unknown as {
+		plugin_id: string;
+		enabled: number;
+	}[];
+	const enabledById = new Map(rows.map((row) => [row.plugin_id, row.enabled === 1]));
 	return orderedPlugins.map(({ id, name, description, order }) => ({
 		id,
 		name,
 		description,
-		order
+		order,
+		enabled: enabledById.get(id) ?? true
 	}));
 }
 
 export function getPlugin(id: string): ChatPlugin | null {
 	return plugins.get(id) ?? null;
+}
+
+export function isPluginEnabled(db: DatabaseSync, id: string): boolean {
+	const row = db.prepare('SELECT enabled FROM plugin_settings WHERE plugin_id = ?').get(id) as
+		| { enabled: number }
+		| undefined;
+	return row ? row.enabled === 1 : true;
+}
+
+export function setPluginEnabled(
+	db: DatabaseSync,
+	id: string,
+	enabled: boolean,
+	actorId: string
+): PluginState | null {
+	const plugin = plugins.get(id);
+	if (!plugin) return null;
+	db.prepare(
+		`INSERT INTO plugin_settings (plugin_id, enabled, updated_at, updated_by)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT(plugin_id) DO UPDATE SET
+			enabled = excluded.enabled,
+			updated_at = excluded.updated_at,
+			updated_by = excluded.updated_by`
+	).run(id, enabled ? 1 : 0, new Date().toISOString(), actorId);
+	publishPluginSettingsChanged();
+	const { name, description, order } = plugin;
+	return { id, name, description, order, enabled };
 }
 
 export function migratePlugins(db: DatabaseSync): void {

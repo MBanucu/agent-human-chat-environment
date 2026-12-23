@@ -3,7 +3,7 @@ import { authenticate } from './auth';
 import { getDb } from './db';
 import { checkOrigin, readJson, requireMembership } from './http';
 import { isRoomArchived } from './messages';
-import { handlePluginRequest, getPlugin } from './plugin-host';
+import { handlePluginRequest, getPlugin, isPluginEnabled } from './plugin-host';
 
 export async function dispatchPluginRequest(
 	event: { request: Request; params: { roomId: string } },
@@ -23,6 +23,9 @@ export async function dispatchPluginRequest(
 
 	const plugin = getPlugin(pluginId);
 	if (!plugin) return json({ error: 'not_found' }, { status: 404 });
+	if (!isPluginEnabled(db, pluginId)) {
+		return json({ error: 'plugin_disabled' }, { status: 403 });
+	}
 
 	const method = request.method.toUpperCase();
 	const body = method === 'GET' || method === 'HEAD' ? {} : await readJson(request);

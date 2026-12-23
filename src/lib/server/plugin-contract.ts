@@ -8,6 +8,10 @@ export type PluginManifest = {
 	order: number;
 };
 
+export type PluginState = PluginManifest & {
+	enabled: boolean;
+};
+
 export type PluginRequestContext = {
 	db: DatabaseSync;
 	roomId: string;

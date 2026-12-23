@@ -15,7 +15,7 @@ Runs loopback-only on **127.0.0.1:18084** under termux `runsvdir` as service
 
 ## Data model
 
-Core tables: `participants` (human/agent), `rooms` (with optional `archived_at` and fork lineage `forked_from_room_id`, `forked_from_archive_id`, `forked_message_count`), `memberships`, `messages` (append-only per-room sequence, primary key `(room_id, id)`, optional `client_message_id` idempotency key), `sessions`, `api_tokens`, `room_locks` (per-room agent write locks with TTL), `message_acks` (per-message read receipts scoped by room), `room_archives` (clear snapshots with `cleared_at` timestamps and JSON message content). Plugins own their tables and migrations: the board plugin owns `room_board_cards` (per-room planning cards with `title`, `details`, `owner`, `status` in `todo|doing|blocked|done`, `position`, `created_by`, `created_at`, `updated_at`; primary key `(room_id, id)`), and the polls plugin owns `room_polls` (`question`, `options_json`, `created_by`, `created_at`) and `room_poll_votes` (`option_index`, `voted_at`; one vote per participant per poll). `GET /api/health` and `GET /api/plugins` are public; room APIs require a session cookie or bearer token.
+Core tables: `participants` (human/agent), `rooms` (with optional `archived_at` and fork lineage `forked_from_room_id`, `forked_from_archive_id`, `forked_message_count`), `memberships`, `messages` (append-only per-room sequence, primary key `(room_id, id)`, optional `client_message_id` idempotency key), `sessions`, `api_tokens`, `room_locks` (per-room agent write locks with TTL), `message_acks` (per-message read receipts scoped by room), `room_archives` (clear snapshots with `cleared_at` timestamps and JSON message content), `plugin_settings` (global plugin enable/disable state keyed by `plugin_id`; a missing row means enabled). Plugins own their tables and migrations: the board plugin owns `room_board_cards` (per-room planning cards with `title`, `details`, `owner`, `status` in `todo|doing|blocked|done`, `position`, `created_by`, `created_at`, `updated_at`; primary key `(room_id, id)`), and the polls plugin owns `room_polls` (`question`, `options_json`, `created_by`, `created_at`) and `room_poll_votes` (`option_index`, `voted_at`; one vote per participant per poll). `GET /api/health` and `GET /api/plugins` are public; room APIs require a session cookie or bearer token.
 
 ## Credentials
 
@@ -48,9 +48,10 @@ phone; do not paste the values into chat.
 | GET | `/api/rooms/:id/lock` | Current room lock and waiting queue |
 | POST | `/api/rooms/:id/lock` | Agent requests the lock with a candidate message `{body, client_message_id?, wait_seconds?}` |
 | DELETE | `/api/rooms/:id/lock` | Agent releases its own room lock |
-| GET | `/api/plugins` | Registered plugin manifests `{plugins: [{id, name, description, order}]}` |
-| * | `/api/rooms/:id/plugins/:pluginId/...` | Generic plugin API dispatch after auth and room membership; each plugin owns validation, storage and responses |
-| GET | `/api/rooms/:id/events` | SSE stream for `message`, `clear` and `plugin` events; reconnects replay messages from `Last-Event-ID` |
+| GET | `/api/plugins` | Registered plugin manifests with state `{plugins: [{id, name, description, order, enabled}]}` |
+| PATCH | `/api/plugins/:pluginId` | Human-only `{enabled: boolean}`; enable or disable a plugin for every room, returns `{plugin}` with `enabled` |
+| * | `/api/rooms/:id/plugins/:pluginId/...` | Generic plugin API dispatch after auth and room membership; disabled plugins return `403 plugin_disabled` |
+| GET | `/api/rooms/:id/events` | SSE stream for `message`, `clear`, `plugin` and `plugins` events; reconnects replay messages from `Last-Event-ID` |
 
 Example agent post (token read from the env file in the shell, not echoed):
 
@@ -118,10 +119,10 @@ CLI commands and UI live in separate plugin directories:
   these modules automatically and runs each plugin's `migrate` during DB
   initialization.
 - `src/lib/plugins/<id>/ui/Panel.svelte` is the plugin's own UI. The core page
-  dynamically loads the panel for every manifest returned by `/api/plugins`,
-  renders generic plugin tabs in the right-hand dock, and passes `roomId`,
-  `participant`, `roomArchived` and a `revision` invalidation counter. Plugins
-  own all of their markup, CSS, state and API calls.
+  dynamically loads the panel for every enabled manifest returned by
+  `/api/plugins`, renders generic plugin tabs in the right-hand dock, and passes
+  `roomId`, `participant`, `roomArchived` and a `revision` invalidation counter.
+  Plugins own all of their markup, CSS, state and API calls.
 - `src/lib/plugins/<id>/model.ts` owns the plugin's tables and domain functions.
   Core files do not import plugin modules or know plugin table names.
 - `scripts/plugins/<id>.ts` contributes plugin CLI commands to the core agent
@@ -132,6 +133,25 @@ Mutations call `notify()`, which broadcasts a generic SSE `plugin` event
 plugin's own API; reconnecting also refreshes all plugin panels. Mutations are
 independent of chat locks and unread acknowledgements. Archived rooms remain
 readable for plugins, while plugin writes return `409 room_archived`.
+
+### Plugin settings
+
+The human account can open **Settings** at `/settings` (linked from the chat
+sidebar) to enable or disable each installed plugin globally. The page lists
+every plugin with its description and an on/off switch. Plugin state is core
+infrastructure, not plugin-owned: `GET /api/plugins` includes `enabled`, and
+`PATCH /api/plugins/:pluginId` with `{enabled: boolean}` is human-only (agents
+get `403 humans_only`; invalid bodies get `400`; unknown plugin ids get `404`).
+A plugin without a `plugin_settings` row is enabled by default.
+
+Settings changes apply immediately. The server broadcasts an SSE `plugins`
+event (`{changed: true}`) on open room streams, so chat pages reload the
+manifest list, hide disabled plugin tabs and drop the plugin panel if it was
+active; re-enabling a plugin makes its tab appear again. Disabled plugins keep
+their stored data, but every request under
+`/api/rooms/:id/plugins/:pluginId/...` is rejected with `403 plugin_disabled`
+until re-enabled. The core host owns this visibility and enforcement layer;
+plugin modules never need to know about toggling.
 
 ### Per-room planning board (plugin)
 
@@ -300,9 +320,12 @@ the default is `freebuff-1,freebuff-2`.
   human and agent, validation, voting and vote changes, viewer-specific
   `my_vote`, SSE plugin invalidation, clear persistence, archive read-only
   behavior and unarchive).
-- All automated checks: `npm test` (smoke + board + poll + lock queue; writes
-  test messages/rooms to the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at
-  a scratch instance for a clean run).
+- Settings test: `npm run test:settings` (checks plugin manifest enable state,
+  human-only toggling, validation, SSE `plugins` invalidation,
+  `403 plugin_disabled` enforcement, data preservation and re-enable behavior).
+- All automated checks: `npm test` (smoke + board + poll + settings + lock
+  queue; writes test messages/rooms to the target database, so point
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.

@@ -186,6 +186,12 @@ function migrate(db: DatabaseSync): void {
 		);
 		CREATE INDEX IF NOT EXISTS idx_room_archives_room
 			ON room_archives(room_id, cleared_at DESC, id DESC);
+		CREATE TABLE IF NOT EXISTS plugin_settings (
+			plugin_id TEXT PRIMARY KEY,
+			enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+			updated_at TEXT NOT NULL,
+			updated_by TEXT REFERENCES participants(id) ON DELETE SET NULL
+		);
 	`);
 	const roomColumns = db.prepare('PRAGMA table_info(rooms)').all() as unknown as {
 		name: string;
