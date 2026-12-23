@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { resolve } from '$app/paths';
 	import type { Component } from 'svelte';
 	import type { PluginPanelProps } from '../lib/plugin-ui';
 
@@ -35,6 +36,7 @@
 		name: string;
 		description: string;
 		order: number;
+		enabled: boolean;
 	};
 
 	type PluginComponent = Component<PluginPanelProps>;
@@ -150,7 +152,7 @@
 				return;
 			}
 			const data = (await response.json()) as { plugins?: PluginManifest[] };
-			const manifests = data.plugins ?? [];
+			const manifests = (data.plugins ?? []).filter((plugin) => plugin.enabled);
 			const nextComponents: Record<string, PluginComponent> = {};
 			await Promise.all(
 				manifests.map(async (plugin) => {
@@ -319,6 +321,9 @@
 			};
 			if (data.room_id && data.room_id !== roomId) return;
 			if (data.plugin) bumpPluginRevision(data.plugin);
+		});
+		source.addEventListener('plugins', () => {
+			void loadPlugins();
 		});
 		source.onerror = () => {
 			if (eventSource === source) streamState = 'reconnecting';
@@ -582,6 +587,7 @@
 				<input placeholder="New room" bind:value={newRoomName} />
 				<button type="submit" disabled={!newRoomName.trim()}>+</button>
 			</form>
+			<a class="settings-link" href={resolve('/settings')}>Settings</a>
 			<button class="logout" onclick={logout}>Sign out</button>
 		</aside>
 

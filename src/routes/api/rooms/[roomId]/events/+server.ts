@@ -2,7 +2,12 @@ import { json } from '@sveltejs/kit';
 import { getDb } from '#lib/server/db';
 import { authenticate } from '#lib/server/auth';
 import { isRoomMember, listMessagesAfter, type MessageDto } from '#lib/server/messages';
-import { subscribe, subscribeClear, subscribePluginEvents } from '#lib/server/bus';
+import {
+	subscribe,
+	subscribeClear,
+	subscribePluginEvents,
+	subscribePluginSettings
+} from '#lib/server/bus';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ request, params, url }) => {
@@ -36,6 +41,8 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				send(`id: 0\nevent: clear\ndata: ${JSON.stringify(event)}\n\n`);
 			const sendPlugin = (event: unknown) =>
 				send(`event: plugin\ndata: ${JSON.stringify(event)}\n\n`);
+			const sendPlugins = () =>
+				send(`event: plugins\ndata: ${JSON.stringify({ changed: true })}\n\n`);
 
 			if (lastEventId !== null) {
 				const latest = db
@@ -50,6 +57,7 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 			const unsubscribe = subscribe(roomId, sendMessage);
 			const unsubscribeClear = subscribeClear(roomId, sendClear);
 			const unsubscribePlugins = subscribePluginEvents(roomId, sendPlugin);
+			const unsubscribePluginSettings = subscribePluginSettings(sendPlugins);
 			const ping = setInterval(() => send(': ping\n\n'), 15000);
 			cleanup = () => {
 				if (closed) return;
@@ -58,6 +66,7 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				unsubscribe();
 				unsubscribeClear();
 				unsubscribePlugins();
+				unsubscribePluginSettings();
 				try {
 					controller.close();
 				} catch {

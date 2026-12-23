@@ -20,10 +20,12 @@ export type RoomClearEvent = {
 
 type ClearListener = (event: RoomClearEvent) => void;
 type PluginListener = (event: PluginInvalidationEvent) => void;
+type PluginSettingsListener = () => void;
 
 const rooms = new Map<string, Set<Listener>>();
 const clearListenersByRoom = new Map<string, Set<ClearListener>>();
 const pluginListenersByRoom = new Map<string, Set<PluginListener>>();
+const pluginSettingsListeners = new Set<PluginSettingsListener>();
 
 export function subscribe(roomId: string, listener: Listener): () => void {
 	let listeners = rooms.get(roomId);
@@ -101,6 +103,23 @@ export function publishPluginEvent(roomId: string, pluginId: string): void {
 	for (const listener of [...listeners]) {
 		try {
 			listener(event);
+		} catch {
+			// A broken subscriber must not block delivery to other clients.
+		}
+	}
+}
+
+export function subscribePluginSettings(listener: PluginSettingsListener): () => void {
+	pluginSettingsListeners.add(listener);
+	return () => {
+		pluginSettingsListeners.delete(listener);
+	};
+}
+
+export function publishPluginSettingsChanged(): void {
+	for (const listener of [...pluginSettingsListeners]) {
+		try {
+			listener();
 		} catch {
 			// A broken subscriber must not block delivery to other clients.
 		}
