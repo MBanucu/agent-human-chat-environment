@@ -1,7 +1,11 @@
 import type { MessageDto } from './messages';
-import type { RoomBoardDto } from './board';
 
 type Listener = (message: MessageDto) => void;
+
+export type PluginInvalidationEvent = {
+	plugin: string;
+	room_id: string;
+};
 
 export type RoomClearEvent = {
 	archive_id: number;
@@ -15,11 +19,11 @@ export type RoomClearEvent = {
 };
 
 type ClearListener = (event: RoomClearEvent) => void;
-type BoardListener = (board: RoomBoardDto) => void;
+type PluginListener = (event: PluginInvalidationEvent) => void;
 
 const rooms = new Map<string, Set<Listener>>();
 const clearListenersByRoom = new Map<string, Set<ClearListener>>();
-const boardListenersByRoom = new Map<string, Set<BoardListener>>();
+const pluginListenersByRoom = new Map<string, Set<PluginListener>>();
 
 export function subscribe(roomId: string, listener: Listener): () => void {
 	let listeners = rooms.get(roomId);
@@ -75,27 +79,28 @@ export function publishClear(roomId: string, event: RoomClearEvent): void {
 	}
 }
 
-export function subscribeBoard(roomId: string, listener: BoardListener): () => void {
-	let listeners = boardListenersByRoom.get(roomId);
+export function subscribePluginEvents(roomId: string, listener: PluginListener): () => void {
+	let listeners = pluginListenersByRoom.get(roomId);
 	if (!listeners) {
 		listeners = new Set();
-		boardListenersByRoom.set(roomId, listeners);
+		pluginListenersByRoom.set(roomId, listeners);
 	}
 	listeners.add(listener);
 	return () => {
-		const current = boardListenersByRoom.get(roomId);
+		const current = pluginListenersByRoom.get(roomId);
 		if (!current) return;
 		current.delete(listener);
-		if (current.size === 0) boardListenersByRoom.delete(roomId);
+		if (current.size === 0) pluginListenersByRoom.delete(roomId);
 	};
 }
 
-export function publishBoard(roomId: string, board: RoomBoardDto): void {
-	const listeners = boardListenersByRoom.get(roomId);
+export function publishPluginEvent(roomId: string, pluginId: string): void {
+	const listeners = pluginListenersByRoom.get(roomId);
 	if (!listeners) return;
+	const event: PluginInvalidationEvent = { plugin: pluginId, room_id: roomId };
 	for (const listener of [...listeners]) {
 		try {
-			listener(board);
+			listener(event);
 		} catch {
 			// A broken subscriber must not block delivery to other clients.
 		}

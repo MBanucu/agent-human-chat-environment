@@ -13,12 +13,9 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-	BOARD_STATUSES,
 	errorMessage,
 	resolveConfigDir,
 	type AckResponse,
-	type BoardCardResponse,
-	type BoardStatus,
 	type LockReleaseResponse,
 	type LockWithMessageResponse,
 	type Message,
@@ -26,10 +23,11 @@ import {
 	type Room,
 	type RoomArchiveDetailResponse,
 	type RoomArchiveListResponse,
-	type RoomBoardResponse,
 	type RoomListResponse,
 	type UnreadListResponse
 } from './lib/common.ts';
+import type { ApiOptions, PluginCliContext } from './lib/plugin-cli.ts';
+import { pluginCliUsage, runPluginCli } from './plugins/index.ts';
 
 const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
@@ -37,9 +35,19 @@ const configDir = resolveConfigDir();
 const [command, name, roomArg, ...rest] = process.argv.slice(2);
 
 function usage(): void {
-	console.error(
-		'Usage:\n  agent-chat.ts rooms <agent>\n  agent-chat.ts read <agent> <room> [afterId]\n  agent-chat.ts archives <agent> [room]\n  agent-chat.ts archive <agent> <room> <archiveId>\n  agent-chat.ts unread <agent> <room>\n  agent-chat.ts ack <agent> <room> <messageId...>|--all|--through <id>\n  agent-chat.ts unlock <agent> <room>\n  agent-chat.ts send <agent> <room> <text...>\n  agent-chat.ts board <agent> <room>\n  agent-chat.ts card-add <agent> <room> <title> [--owner <name>] [--details <text>] [--status todo|doing|blocked|done]\n  agent-chat.ts card-update <agent> <room> <cardId> [--title <text>] [--details <text>] [--owner <name>] [--status <status>]\n  agent-chat.ts card-move <agent> <room> <cardId> <status>\n  agent-chat.ts card-delete <agent> <room> <cardId>'
-	);
+	const lines = [
+		'Usage:',
+		'  agent-chat.ts rooms <agent>',
+		'  agent-chat.ts read <agent> <room> [afterId]',
+		'  agent-chat.ts archives <agent> [room]',
+		'  agent-chat.ts archive <agent> <room> <archiveId>',
+		'  agent-chat.ts unread <agent> <room>',
+		'  agent-chat.ts ack <agent> <room> <messageId...>|--all|--through <id>',
+		'  agent-chat.ts unlock <agent> <room>',
+		'  agent-chat.ts send <agent> <room> <text...>',
+		...pluginCliUsage()
+	];
+	console.error(lines.join('\n'));
 }
 
 if (!command || !name) {
@@ -56,12 +64,6 @@ function tokenFor(agentName: string): string {
 		process.exit(1);
 	}
 }
-
-type ApiOptions = {
-	method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
-	token?: string;
-	body?: unknown;
-};
 
 type ApiErrorPayload = {
 	error?: unknown;
@@ -125,66 +127,21 @@ function printMessage(message: Message): void {
 	);
 }
 
-function parseCardFlags(
-	args: string[],
-	allowed: ReadonlySet<string>
-): { positional: string[]; flags: Map<string, string> } {
-	const positional: string[] = [];
-	const flags = new Map<string, string>();
-	for (let index = 0; index < args.length; index += 1) {
-		const arg = args[index];
-		if (arg.startsWith('--')) {
-			const key = arg.slice(2);
-			if (!allowed.has(key)) throw new Error(`unknown option: --${key}`);
-			const value = args[index + 1];
-			if (value === undefined) throw new Error(`--${key} requires a value`);
-			flags.set(key, value);
-			index += 1;
-		} else {
-			positional.push(arg);
-		}
-	}
-	return { positional, flags };
-}
-
-function parsePositiveId(raw: string | undefined, label: string): number {
-	if (!raw || !/^[1-9]\d*$/.test(raw)) {
-		throw new Error(`${label} must be a positive integer`);
-	}
-	return Number(raw);
-}
-
-function requireBoardStatus(raw: string | undefined): BoardStatus {
-	if (!raw || !(BOARD_STATUSES as readonly string[]).includes(raw)) {
-		throw new Error(`status must be one of: ${BOARD_STATUSES.join(', ')}`);
-	}
-	return raw as BoardStatus;
-}
-
-function printBoard(room: Room, board: RoomBoardResponse): void {
-	console.log(`#${room.slug} board — ${board.cards.length} card${board.cards.length === 1 ? '' : 's'}`);
-	for (const status of BOARD_STATUSES) {
-		const cards = board.cards.filter((card) => card.status === status);
-		console.log(status.toUpperCase());
-		if (cards.length === 0) {
-			console.log('  (empty)');
-			continue;
-		}
-		for (const card of cards) {
-			const owner = card.owner ? `owner ${card.owner}` : 'unassigned';
-			console.log(
-				`  [${card.id}] ${card.title} — ${owner} — updated ${card.updated_at}`
-			);
-			if (card.details) {
-				for (const line of card.details.split('\n')) console.log(`      ${line}`);
-			}
-		}
-	}
-}
-
 try {
 	const token = tokenFor(name);
-	if (command === 'rooms') {
+	const pluginCtx: PluginCliContext = {
+		command,
+		name,
+		roomArg,
+		rest,
+		token,
+		api,
+		resolveRoom: (roomRef) => resolveRoom(token, roomRef)
+	};
+	const pluginHandled = await runPluginCli(pluginCtx);
+	if (pluginHandled) {
+		// The plugin handled this command.
+	} else if (command === 'rooms') {
 		const { rooms } = await api<RoomListResponse>('/api/rooms', { token });
 		for (const room of rooms) {
 			const state = room.archived_at ? `archived ${room.archived_at}` : 'active';
@@ -330,80 +287,6 @@ try {
 				`Acknowledge the returned unread messages by id or with --through <last id> (see ack command), then run send again to post; run unlock to withhold.`
 			);
 		}
-	} else if (command === 'board') {
-		if (!roomArg) throw new Error('room is required');
-		const room = await resolveRoom(token, roomArg);
-		const board = await api<RoomBoardResponse>(`/api/rooms/${room.id}/board`, { token });
-		printBoard(room, board);
-	} else if (command === 'card-add') {
-		if (!roomArg) throw new Error('room is required');
-		const room = await resolveRoom(token, roomArg);
-		const { positional, flags } = parseCardFlags(rest, new Set(['owner', 'details', 'status']));
-		const title = positional.join(' ').trim();
-		if (!title) throw new Error('card title is required');
-		const body: Record<string, unknown> = { title };
-		const owner = flags.get('owner');
-		if (owner !== undefined) body.owner = owner;
-		const details = flags.get('details');
-		if (details !== undefined) body.details = details;
-		const rawStatus = flags.get('status');
-		if (rawStatus !== undefined) body.status = requireBoardStatus(rawStatus);
-		const data = await api<BoardCardResponse>(`/api/rooms/${room.id}/board/cards`, {
-			method: 'POST',
-			token,
-			body
-		});
-		const card = data.card;
-		if (!card) throw new Error('card was not returned');
-		console.log(
-			`card #${card.id} added to #${room.slug} board (${card.status}${card.owner ? `, owner ${card.owner}` : ''})`
-		);
-	} else if (command === 'card-update') {
-		if (!roomArg) throw new Error('room is required');
-		const room = await resolveRoom(token, roomArg);
-		const cardId = parsePositiveId(rest[0], 'cardId');
-		const { flags } = parseCardFlags(
-			rest.slice(1),
-			new Set(['title', 'details', 'owner', 'status'])
-		);
-		const body: Record<string, unknown> = {};
-		for (const [key, value] of flags) {
-			body[key] = key === 'status' ? requireBoardStatus(value) : value;
-		}
-		if (Object.keys(body).length === 0) {
-			throw new Error('provide at least one of --title, --details, --owner or --status');
-		}
-		const data = await api<BoardCardResponse>(
-			`/api/rooms/${room.id}/board/cards/${cardId}`,
-			{ method: 'PATCH', token, body }
-		);
-		const card = data.card;
-		if (!card) throw new Error('card was not returned');
-		console.log(
-			`card #${card.id} updated in #${room.slug} board (${card.status}${card.owner ? `, owner ${card.owner}` : ''}): ${card.title}`
-		);
-	} else if (command === 'card-move') {
-		if (!roomArg) throw new Error('room is required');
-		const room = await resolveRoom(token, roomArg);
-		const cardId = parsePositiveId(rest[0], 'cardId');
-		const status = requireBoardStatus(rest[1]);
-		const data = await api<BoardCardResponse>(
-			`/api/rooms/${room.id}/board/cards/${cardId}`,
-			{ method: 'PATCH', token, body: { status } }
-		);
-		const card = data.card;
-		if (!card) throw new Error('card was not returned');
-		console.log(`card #${card.id} moved to ${card.status} in #${room.slug} board: ${card.title}`);
-	} else if (command === 'card-delete') {
-		if (!roomArg) throw new Error('room is required');
-		const room = await resolveRoom(token, roomArg);
-		const cardId = parsePositiveId(rest[0], 'cardId');
-		const data = await api<BoardCardResponse>(
-			`/api/rooms/${room.id}/board/cards/${cardId}`,
-			{ method: 'DELETE', token, body: {} }
-		);
-		if (!data.card) throw new Error('card was not returned');
-		console.log(`card #${cardId} deleted from #${room.slug} board: ${data.card.title}`);
 	} else {
 		usage();
 		process.exit(2);

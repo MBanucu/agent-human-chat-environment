@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import type { Component } from 'svelte';
+	import type { PluginPanelProps } from '../lib/plugin-ui';
 
 	type Participant = {
 		id: string;
@@ -28,27 +30,19 @@
 		author: Participant;
 	};
 
-	type BoardStatus = 'todo' | 'doing' | 'blocked' | 'done';
-
-	type BoardCard = {
-		id: number;
-		room_id: string;
-		title: string;
-		details: string;
-		owner: string | null;
-		status: BoardStatus;
-		position: number;
-		created_by: Participant;
-		created_at: string;
-		updated_at: string;
+	type PluginManifest = {
+		id: string;
+		name: string;
+		description: string;
+		order: number;
 	};
 
-	const BOARD_COLUMNS: { status: BoardStatus; label: string }[] = [
-		{ status: 'todo', label: 'To do' },
-		{ status: 'doing', label: 'Doing' },
-		{ status: 'blocked', label: 'Blocked' },
-		{ status: 'done', label: 'Done' }
-	];
+	type PluginComponent = Component<PluginPanelProps>;
+
+	const pluginUiLoaders = import.meta.glob('/src/lib/plugins/*/ui/Panel.svelte') as Record<
+		string,
+		() => Promise<{ default: PluginComponent }>
+	>;
 
 	type RoomArchiveSummary = {
 		id: number;
@@ -82,16 +76,11 @@
 	let openingArchiveId = $state<number | null>(null);
 	let forkingArchive = $state(false);
 	let newRoomName = $state('');
-	let boardCards = $state<BoardCard[]>([]);
-	let boardLoaded = $state(false);
-	let boardError = $state('');
-	let boardPending = $state(false);
-	let newCardTitle = $state('');
-	let newCardOwner = $state('');
-	let editingCardId = $state<number | null>(null);
-	let editCardTitle = $state('');
-	let editCardDetails = $state('');
-	let editCardOwner = $state('');
+	let pluginManifests = $state<PluginManifest[]>([]);
+	let pluginComponents = $state.raw<Record<string, PluginComponent>>({});
+	let activePluginId = $state<string | null>(null);
+	let pluginRevisions = $state<Record<string, number>>({});
+	let pluginLoadError = $state('');
 	let streamState = $state<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
 	let transcriptEl = $state<HTMLDivElement | undefined>(undefined);
 	let eventSource: EventSource | null = null;
@@ -100,6 +89,16 @@
 	const activeRooms = $derived(rooms.filter((room) => !room.archived_at));
 	const archivedRooms = $derived(rooms.filter((room) => room.archived_at));
 	const displayedMessages = $derived(activeArchive ? activeArchive.messages : messages);
+	const showPluginRail = $derived(
+		Boolean(
+			activeRoomId &&
+				!activeArchive &&
+				(pluginManifests.length > 0 || pluginLoadError)
+		)
+	);
+	const PluginPanel = $derived(
+		activePluginId ? pluginComponents[activePluginId] : undefined
+	);
 
 	$effect(() => {
 		if (!activeArchive && messages.length > 0 && transcriptEl) {
@@ -128,7 +127,7 @@
 		}
 		const data = (await response.json()) as { participant: Participant };
 		me = data.participant;
-		await loadRooms();
+		await Promise.all([loadRooms(), loadPlugins()]);
 	}
 
 	async function loadRooms(): Promise<void> {
@@ -142,149 +141,52 @@
 		}
 	}
 
-	async function loadBoard(roomId: string): Promise<void> {
-		boardError = '';
+	async function loadPlugins(): Promise<void> {
+		pluginLoadError = '';
 		try {
-			const response = await fetch(`/api/rooms/${roomId}/board`);
+			const response = await fetch('/api/plugins');
 			if (!response.ok) {
-				if (activeRoomId === roomId) boardError = 'Could not load board.';
+				pluginLoadError = 'Could not load plugins.';
 				return;
 			}
-			const data = (await response.json()) as { cards?: BoardCard[] };
-			if (activeRoomId !== roomId) return;
-			boardCards = data.cards ?? [];
-			boardLoaded = true;
-		} catch {
-			if (activeRoomId === roomId) boardError = 'Could not load board.';
-		}
-	}
-
-	function cardsFor(status: BoardStatus): BoardCard[] {
-		return boardCards.filter((card) => card.status === status);
-	}
-
-	async function addBoardCard(event: SubmitEvent): Promise<void> {
-		event.preventDefault();
-		const roomId = activeRoomId;
-		const title = newCardTitle.trim();
-		if (!roomId || !title || boardPending) return;
-		boardPending = true;
-		boardError = '';
-		try {
-			const response = await fetch(`/api/rooms/${roomId}/board/cards`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ title, owner: newCardOwner.trim() || null })
-			});
-			const data = (await response.json().catch(() => ({}))) as {
-				card?: BoardCard;
-				error?: string;
-			};
-			if (!response.ok || !data.card) {
-				if (activeRoomId === roomId) {
-					boardError = `Could not add card: ${data.error ?? 'unknown error'}`;
-				}
-				return;
-			}
-			if (activeRoomId !== roomId) return;
-			newCardTitle = '';
-			newCardOwner = '';
-			await loadBoard(roomId);
-		} finally {
-			boardPending = false;
-		}
-	}
-
-	function startEditCard(card: BoardCard): void {
-		editingCardId = card.id;
-		editCardTitle = card.title;
-		editCardDetails = card.details;
-		editCardOwner = card.owner ?? '';
-	}
-
-	function cancelEditCard(): void {
-		editingCardId = null;
-	}
-
-	async function saveEditedCard(event: SubmitEvent, cardId: number): Promise<void> {
-		event.preventDefault();
-		const roomId = activeRoomId;
-		const title = editCardTitle.trim();
-		if (!roomId || !title || boardPending) return;
-		boardPending = true;
-		boardError = '';
-		try {
-			const response = await fetch(`/api/rooms/${roomId}/board/cards/${cardId}`, {
-				method: 'PATCH',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({
-					title,
-					details: editCardDetails,
-					owner: editCardOwner.trim() || null
+			const data = (await response.json()) as { plugins?: PluginManifest[] };
+			const manifests = data.plugins ?? [];
+			const nextComponents: Record<string, PluginComponent> = {};
+			await Promise.all(
+				manifests.map(async (plugin) => {
+					const loader = pluginUiLoaders[`/src/lib/plugins/${plugin.id}/ui/Panel.svelte`];
+					if (!loader) return;
+					try {
+						const module = await loader();
+						nextComponents[plugin.id] = module.default;
+					} catch {
+						pluginLoadError = `Could not load UI for ${plugin.name}.`;
+					}
 				})
-			});
-			const data = (await response.json().catch(() => ({}))) as { error?: string };
-			if (!response.ok) {
-				if (activeRoomId === roomId) {
-					boardError = `Could not update card: ${data.error ?? 'unknown error'}`;
-				}
-				return;
+			);
+			pluginManifests = manifests;
+			pluginComponents = nextComponents;
+			if (!activePluginId || !manifests.some((plugin) => plugin.id === activePluginId)) {
+				activePluginId = manifests[0]?.id ?? null;
 			}
-			if (activeRoomId !== roomId) return;
-			editingCardId = null;
-			await loadBoard(roomId);
-		} finally {
-			boardPending = false;
+		} catch {
+			pluginLoadError = 'Could not load plugins.';
 		}
 	}
 
-	async function changeCardStatus(card: BoardCard, status: BoardStatus): Promise<void> {
-		const roomId = activeRoomId;
-		if (!roomId || status === card.status || boardPending) return;
-		boardPending = true;
-		boardError = '';
-		try {
-			const response = await fetch(`/api/rooms/${roomId}/board/cards/${card.id}`, {
-				method: 'PATCH',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ status })
-			});
-			const data = (await response.json().catch(() => ({}))) as { error?: string };
-			if (!response.ok) {
-				if (activeRoomId === roomId) {
-					boardError = `Could not move card: ${data.error ?? 'unknown error'}`;
-				}
-			}
-			if (activeRoomId === roomId) await loadBoard(roomId);
-		} finally {
-			boardPending = false;
-		}
+	function bumpPluginRevision(pluginId: string): void {
+		pluginRevisions = {
+			...pluginRevisions,
+			[pluginId]: (pluginRevisions[pluginId] ?? 0) + 1
+		};
 	}
 
-	async function deleteCard(card: BoardCard): Promise<void> {
-		const roomId = activeRoomId;
-		if (!roomId || boardPending) return;
-		if (!window.confirm(`Delete card “${card.title}”?`)) return;
-		boardPending = true;
-		boardError = '';
-		try {
-			const response = await fetch(`/api/rooms/${roomId}/board/cards/${card.id}`, {
-				method: 'DELETE',
-				headers: { 'content-type': 'application/json' },
-				body: '{}'
-			});
-			const data = (await response.json().catch(() => ({}))) as { error?: string };
-			if (!response.ok) {
-				if (activeRoomId === roomId) {
-					boardError = `Could not delete card: ${data.error ?? 'unknown error'}`;
-				}
-				return;
-			}
-			if (activeRoomId !== roomId) return;
-			await loadBoard(roomId);
-		} finally {
-			boardPending = false;
+	function bumpAllPluginRevisions(): void {
+		const next: Record<string, number> = { ...pluginRevisions };
+		for (const plugin of pluginManifests) {
+			next[plugin.id] = (next[plugin.id] ?? 0) + 1;
 		}
+		pluginRevisions = next;
 	}
 
 	async function loadArchives(roomId: string): Promise<void> {
@@ -385,10 +287,15 @@
 	function openStream(roomId: string): void {
 		closeStream();
 		streamState = 'connecting';
+		let firstReady = true;
 		const source = new EventSource(`/api/rooms/${roomId}/events`);
 		eventSource = source;
 		source.addEventListener('ready', () => {
-			if (eventSource === source) streamState = 'live';
+			if (eventSource === source) {
+				streamState = 'live';
+				if (firstReady) firstReady = false;
+				else bumpAllPluginRevisions();
+			}
 		});
 		source.addEventListener('message', (event) => {
 			const message = JSON.parse((event as MessageEvent<string>).data) as Message;
@@ -405,15 +312,13 @@
 			}
 			void loadArchives(roomId);
 		});
-		source.addEventListener('board', (event) => {
+		source.addEventListener('plugin', (event) => {
 			const data = JSON.parse((event as MessageEvent<string>).data) as {
+				plugin?: string;
 				room_id?: string;
-				cards?: BoardCard[];
 			};
 			if (data.room_id && data.room_id !== roomId) return;
-			boardCards = data.cards ?? [];
-			boardLoaded = true;
-			boardError = '';
+			if (data.plugin) bumpPluginRevision(data.plugin);
 		});
 		source.onerror = () => {
 			if (eventSource === source) streamState = 'reconnecting';
@@ -431,20 +336,13 @@
 		activeArchive = null;
 		openingArchiveId = null;
 		streamState = 'idle';
-		boardCards = [];
-		boardLoaded = false;
-		boardError = '';
-		boardPending = false;
-		newCardTitle = '';
-		newCardOwner = '';
-		editingCardId = null;
+		pluginRevisions = {};
 		const response = await fetch(`/api/rooms/${roomId}/messages`);
 		if (response.ok) {
 			const data = (await response.json()) as { messages: Message[] };
 			messages = data.messages;
 		}
 		openStream(roomId);
-		void loadBoard(roomId);
 		void loadArchives(roomId);
 	}
 
@@ -466,7 +364,7 @@
 		}
 		me = data.participant;
 		loginPassword = '';
-		await loadRooms();
+		await Promise.all([loadRooms(), loadPlugins()]);
 	}
 
 	async function logout(): Promise<void> {
@@ -479,11 +377,11 @@
 		me = null;
 		rooms = [];
 		messages = [];
-		boardCards = [];
-		boardLoaded = false;
-		boardError = '';
-		boardPending = false;
-		editingCardId = null;
+		pluginManifests = [];
+		pluginComponents = {};
+		activePluginId = null;
+		pluginRevisions = {};
+		pluginLoadError = '';
 		archives = [];
 		activeArchive = null;
 		archiveError = '';
@@ -757,7 +655,7 @@
 				</div>
 			</header>
 
-			<div class="workspace {activeRoomId && !activeArchive ? 'with-board' : ''}">
+			<div class="workspace {showPluginRail ? 'with-plugins' : ''}">
 				<div class="chat-pane">
 					<div class="transcript" bind:this={transcriptEl}>
 						{#each displayedMessages as message (message.id)}
@@ -788,117 +686,41 @@
 					{/if}
 				</div>
 
-				{#if activeRoomId && !activeArchive}
-					<aside class="board-pane">
-						<div class="board-heading">
-							<strong>Board</strong>
-							<span class="muted small"
-								>{boardCards.length} card{boardCards.length === 1 ? '' : 's'}</span
-							>
-						</div>
-						{#if activeRoom?.archived_at}
-							<p class="muted small">Board is read-only while the room is archived.</p>
-						{:else}
-							<form class="board-add" onsubmit={addBoardCard}>
-								<input
-									placeholder="New card title"
-									maxlength="160"
-									bind:value={newCardTitle}
-									autocomplete="off"
-								/>
-								<div class="board-add-row">
-									<input
-										placeholder="Owner (optional)"
-										maxlength="80"
-										bind:value={newCardOwner}
-										autocomplete="off"
-									/>
-									<button type="submit" disabled={boardPending || !newCardTitle.trim()}>
-										{boardPending ? 'Saving…' : 'Add card'}
+				{#if activeRoomId && showPluginRail}
+					<aside class="plugin-rail">
+						{#if pluginManifests.length > 0}
+							<nav class="plugin-tabs">
+								{#each pluginManifests as plugin (plugin.id)}
+									<button
+										type="button"
+										class={plugin.id === activePluginId ? 'active' : ''}
+										title={plugin.description}
+										onclick={() => (activePluginId = plugin.id)}
+									>
+										{plugin.name}
 									</button>
-								</div>
-							</form>
-						{/if}
-						{#if boardError}<p class="error small">{boardError}</p>{/if}
-						{#if !boardLoaded && !boardError}
-							<p class="muted small">Loading board…</p>
-						{:else}
-							<div class="board-columns">
-								{#each BOARD_COLUMNS as column (column.status)}
-									<section class="board-column">
-										<h3>
-											{column.label}
-											<span>{cardsFor(column.status).length}</span>
-										</h3>
-										{#each cardsFor(column.status) as card (card.id)}
-											<article class="board-card {card.status}">
-												<div class="board-card-title">
-													<strong>{card.title}</strong>
-													<span class="board-card-id">#{card.id}</span>
-												</div>
-												{#if card.details}
-													<p class="board-card-details">{card.details}</p>
-												{/if}
-												<div class="board-card-meta">
-													<span class="board-owner">{card.owner ?? 'unassigned'}</span>
-													<span>updated {formatTime(card.updated_at)}</span>
-												</div>
-												{#if editingCardId === card.id && !activeRoom?.archived_at}
-													<form
-														class="board-card-edit"
-														onsubmit={(event) => saveEditedCard(event, card.id)}
-													>
-														<input placeholder="Title" maxlength="160" bind:value={editCardTitle} />
-														<textarea
-															placeholder="Details"
-															rows="3"
-															maxlength="2000"
-															bind:value={editCardDetails}
-														></textarea>
-														<input placeholder="Owner" maxlength="80" bind:value={editCardOwner} />
-														<div class="board-card-buttons">
-															<button type="submit" disabled={boardPending || !editCardTitle.trim()}
-																>Save</button
-															>
-															<button type="button" onclick={cancelEditCard}>Cancel</button>
-														</div>
-													</form>
-												{:else if !activeRoom?.archived_at}
-													<div class="board-card-actions">
-														<select
-															aria-label="Card status"
-															value={card.status}
-															disabled={boardPending}
-															onchange={(event) =>
-																changeCardStatus(
-																	card,
-																	(event.currentTarget as HTMLSelectElement).value as BoardStatus
-																)}
-														>
-															{#each BOARD_COLUMNS as option (option.status)}
-																<option value={option.status}>{option.label}</option>
-															{/each}
-														</select>
-														<button
-															type="button"
-															onclick={() => startEditCard(card)}
-															disabled={boardPending}>Edit</button
-														>
-														<button
-															type="button"
-															onclick={() => deleteCard(card)}
-															disabled={boardPending}>Delete</button
-														>
-													</div>
-												{/if}
-											</article>
-										{/each}
-										{#if cardsFor(column.status).length === 0}
-											<p class="muted small board-empty">empty</p>
-										{/if}
-									</section>
 								{/each}
+							</nav>
+							<div class="plugin-content">
+								{#if PluginPanel && activePluginId}
+									{#key `${activePluginId}:${activeRoomId}`}
+										<PluginPanel
+											roomId={activeRoomId}
+											participant={me}
+											roomArchived={Boolean(activeRoom?.archived_at)}
+											revision={pluginRevisions[activePluginId] ?? 0}
+										/>
+									{/key}
+								{:else if pluginLoadError}
+									<p class="error small">{pluginLoadError}</p>
+								{:else}
+									<p class="muted small">Loading plugin UI…</p>
+								{/if}
 							</div>
+						{:else if pluginLoadError}
+							<p class="error small">{pluginLoadError}</p>
+						{:else}
+							<p class="muted small">Loading plugins…</p>
 						{/if}
 					</aside>
 				{/if}

@@ -5,12 +5,11 @@ import {
 	parseEnvFile,
 	resolveConfigDir,
 	sleep,
-	type BoardCardResponse,
 	type MessagePostResponse,
 	type Room,
-	type RoomBoardResponse,
 	type UnreadListResponse
 } from './lib/common.ts';
+import type { BoardCardResponse, RoomBoardResponse } from './plugins/board.ts';
 
 const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
@@ -84,7 +83,7 @@ check(
 const room = createdRoom.data.room;
 if (!room) process.exit(1);
 
-const unauthBoard = await call<ErrorResponse>({}, 'GET', `/api/rooms/${room.id}/board`);
+const unauthBoard = await call<ErrorResponse>({}, 'GET', `/api/rooms/${room.id}/plugins/board`);
 check(
 	'unauthenticated board request is rejected',
 	unauthBoard.status === 401,
@@ -94,7 +93,7 @@ check(
 const emptyBoard = await call<RoomBoardResponse>(
 	agentHeaders,
 	'GET',
-	`/api/rooms/${room.id}/board`
+	`/api/rooms/${room.id}/plugins/board`
 );
 check(
 	'new room has an empty board visible to the agent',
@@ -124,7 +123,7 @@ check(
 const humanCardRes = await call<BoardCardResponse>(
 	humanHeaders,
 	'POST',
-	`/api/rooms/${room.id}/board/cards`,
+	`/api/rooms/${room.id}/plugins/board/cards`,
 	{
 		title: `Collect requirements ${stamp}`,
 		details: 'line one\nline two',
@@ -151,7 +150,7 @@ check(
 const agentCardRes = await call<BoardCardResponse>(
 	agentHeaders,
 	'POST',
-	`/api/rooms/${room.id}/board/cards`,
+	`/api/rooms/${room.id}/plugins/board/cards`,
 	{ title: 'Draft plan', owner: 'freebuff-2', status: 'doing' }
 );
 const agentCard = agentCardRes.data.card;
@@ -178,7 +177,7 @@ check(
 const listed = await call<RoomBoardResponse>(
 	agentHeaders,
 	'GET',
-	`/api/rooms/${room.id}/board`
+	`/api/rooms/${room.id}/plugins/board`
 );
 check(
 	'board lists cards grouped by column order',
@@ -193,7 +192,7 @@ check(
 const updatedCardRes = await call<BoardCardResponse>(
 	agentHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/1`,
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
 	{
 		title: 'Collect updated requirements',
 		details: 'updated details',
@@ -217,7 +216,7 @@ check(
 const reordered = await call<RoomBoardResponse>(
 	humanHeaders,
 	'GET',
-	`/api/rooms/${room.id}/board`
+	`/api/rooms/${room.id}/plugins/board`
 );
 check(
 	'moved card appears in its new column order',
@@ -228,7 +227,7 @@ check(
 const invalidStatus = await call<ErrorResponse>(
 	agentHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/1`,
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
 	{ status: 'invalid-column' }
 );
 check(
@@ -239,7 +238,7 @@ check(
 const blankTitle = await call<ErrorResponse>(
 	humanHeaders,
 	'POST',
-	`/api/rooms/${room.id}/board/cards`,
+	`/api/rooms/${room.id}/plugins/board/cards`,
 	{ title: '   ' }
 );
 check(
@@ -250,7 +249,7 @@ check(
 const noFields = await call<ErrorResponse>(
 	humanHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/1`,
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
 	{}
 );
 check('empty card update is rejected', noFields.status === 400 && noFields.data.error === 'no_fields');
@@ -258,7 +257,7 @@ check('empty card update is rejected', noFields.status === 400 && noFields.data.
 const badCardId = await call<ErrorResponse>(
 	humanHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/0`,
+	`/api/rooms/${room.id}/plugins/board/cards/0`,
 	{ title: 'Nope' }
 );
 check(
@@ -269,7 +268,7 @@ check(
 const missingCard = await call<ErrorResponse>(
 	humanHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/9999`,
+	`/api/rooms/${room.id}/plugins/board/cards/9999`,
 	{ title: 'Nope' }
 );
 check('updating a missing card returns not found', missingCard.status === 404);
@@ -291,7 +290,7 @@ const reading = (async (): Promise<void> => {
 			const { value, done } = await reader.read();
 			if (done) break;
 			if (value) sseText += decoder.decode(value, { stream: true });
-			if (sseText.includes('event: board') && sseText.includes(sseTitle)) break;
+			if (sseText.includes('event: plugin') && sseText.includes('"plugin":"board"')) break;
 		}
 	} catch {
 		// AbortController stops the read after the check.
@@ -302,7 +301,7 @@ await sleep(250);
 const sseCardRes = await call<BoardCardResponse>(
 	humanHeaders,
 	'POST',
-	`/api/rooms/${room.id}/board/cards`,
+	`/api/rooms/${room.id}/plugins/board/cards`,
 	{ title: sseTitle, owner: 'freebuff-1' }
 );
 const sseCard = sseCardRes.data.card;
@@ -314,8 +313,10 @@ check(
 await Promise.race([reading, sleep(2500)]);
 sseAbort.abort();
 check(
-	'board changes are broadcast over SSE',
-	sseText.includes('event: board') && sseText.includes(sseTitle)
+	'board changes are broadcast over SSE as generic plugin invalidations',
+	sseText.includes('event: plugin') &&
+		sseText.includes('"plugin":"board"') &&
+		sseText.includes(room.id)
 );
 
 const clearRes = await call<{ cleared?: number; error?: string }>(
@@ -328,7 +329,7 @@ check('human clears the chat for the board persistence check', clearRes.status =
 const boardAfterClear = await call<RoomBoardResponse>(
 	humanHeaders,
 	'GET',
-	`/api/rooms/${room.id}/board`
+	`/api/rooms/${room.id}/plugins/board`
 );
 check(
 	'clearing chat messages leaves the room board intact',
@@ -352,7 +353,7 @@ check(
 const archivedCreate = await call<ErrorResponse>(
 	agentHeaders,
 	'POST',
-	`/api/rooms/${room.id}/board/cards`,
+	`/api/rooms/${room.id}/plugins/board/cards`,
 	{ title: 'Should not be created' }
 );
 check(
@@ -362,7 +363,7 @@ check(
 const archivedUpdate = await call<ErrorResponse>(
 	agentHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/1`,
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
 	{ status: 'done' }
 );
 check(
@@ -372,7 +373,7 @@ check(
 const archivedDelete = await call<ErrorResponse>(
 	agentHeaders,
 	'DELETE',
-	`/api/rooms/${room.id}/board/cards/3`,
+	`/api/rooms/${room.id}/plugins/board/cards/3`,
 	{}
 );
 check(
@@ -382,7 +383,7 @@ check(
 const boardWhileArchived = await call<RoomBoardResponse>(
 	agentHeaders,
 	'GET',
-	`/api/rooms/${room.id}/board`
+	`/api/rooms/${room.id}/plugins/board`
 );
 check(
 	'archived room board remains readable and unchanged',
@@ -402,7 +403,7 @@ check('human unarchives the room', unarchiveRes.status === 200);
 const movedAfterUnarchive = await call<BoardCardResponse>(
 	agentHeaders,
 	'PATCH',
-	`/api/rooms/${room.id}/board/cards/3`,
+	`/api/rooms/${room.id}/plugins/board/cards/3`,
 	{ status: 'done' }
 );
 check(
@@ -413,7 +414,7 @@ check(
 const deleteRes = await call<BoardCardResponse>(
 	agentHeaders,
 	'DELETE',
-	`/api/rooms/${room.id}/board/cards/2`,
+	`/api/rooms/${room.id}/plugins/board/cards/2`,
 	{}
 );
 check(
@@ -426,14 +427,14 @@ check(
 const deleteMissing = await call<ErrorResponse>(
 	agentHeaders,
 	'DELETE',
-	`/api/rooms/${room.id}/board/cards/2`,
+	`/api/rooms/${room.id}/plugins/board/cards/2`,
 	{}
 );
 check('deleting a missing card returns not found', deleteMissing.status === 404);
 const boardAfterDeletes = await call<RoomBoardResponse>(
 	humanHeaders,
 	'GET',
-	`/api/rooms/${room.id}/board`
+	`/api/rooms/${room.id}/plugins/board`
 );
 check(
 	'deleted card is removed from the board',
@@ -442,9 +443,9 @@ check(
 );
 
 for (const id of [1, 3]) {
-	await call<BoardCardResponse>(humanHeaders, 'DELETE', `/api/rooms/${room.id}/board/cards/${id}`, {});
+	await call<BoardCardResponse>(humanHeaders, 'DELETE', `/api/rooms/${room.id}/plugins/board/cards/${id}`, {});
 }
-const finalBoard = await call<RoomBoardResponse>(humanHeaders, 'GET', `/api/rooms/${room.id}/board`);
+const finalBoard = await call<RoomBoardResponse>(humanHeaders, 'GET', `/api/rooms/${room.id}/plugins/board`);
 check(
 	'board is empty after deleting the test cards',
 	finalBoard.status === 200 && finalBoard.data.cards?.length === 0
