@@ -1,0 +1,42 @@
+{
+	"name": "chatroom-eval",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"engines": {
+		"node": ">=22.17"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "node ./node_modules/vite/bin/vite.js dev",
+		"build": "node ./node_modules/vite/bin/vite.js build",
+		"preview": "node ./node_modules/vite/bin/vite.js preview",
+		"start": "node build",
+		"prepare": "node ./node_modules/@sveltejs/kit/svelte-kit.js sync || echo ''",
+		"check": "node ./node_modules/@sveltejs/kit/svelte-kit.js sync && node ./node_modules/svelte-check/bin/svelte-check --tsconfig ./tsconfig.json",
+		"lint": "node ./node_modules/eslint/bin/eslint.js .",
+		"lint:fix": "node ./node_modules/eslint/bin/eslint.js . --fix",
+		"provision": "node ./scripts/provision.ts",
+		"smoke": "node ./scripts/smoke.ts",
+		"test:queue": "node ./scripts/lock-queue-test.ts",
+		"test:board": "node ./scripts/board-test.ts",
+		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/lock-queue-test.ts"
+	},
+	"devDependencies": {
+		"@eslint/js": "^10.0.1",
+		"@sveltejs/adapter-node": "^6.0.8",
+		"@sveltejs/kit": "^3.7.0",
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"@types/node": "^26.6.12",
+		"eslint": "^10.17.0",
+		"eslint-plugin-svelte": "^3.24.1",
+		"globals": "^17.15.1",
+		"svelte": "^5.63.0",
+		"svelte-check": "^4.8.2",
+		"typescript": "~6.0.3",
+		"typescript-eslint": "^8.77.0",
+		"vite": "^8.4.5"
+	}
+}

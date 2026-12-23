@@ -1,0 +1,243 @@
+# chatroom-eval
+
+A clean-slate evaluation of the proposed phone-native chat room stack:
+
+- **SvelteKit** (adapter-node) for API and UI
+- **TypeScript** everywhere, including CLI/tooling scripts run directly by Node's
+  built-in type stripping (`node scripts/foo.ts`; erasable syntax enforced in `tsconfig.json`)
+- **Node's built-in `node:sqlite`** for storage (no native modules)
+- **SSE** for human clients; plain bearer-token HTTP for agents
+- Cookie sessions with scrypt password hashing; hashed bearer tokens in SQLite
+- No external services, no Redis, no extra realtime daemon
+
+Runs loopback-only on **127.0.0.1:18084** under termux `runsvdir` as service
+`chatroom-eval`.
+
+## Data model
+
+`participants` (human/agent), `rooms` (with optional `archived_at` and fork lineage `forked_from_room_id`, `forked_from_archive_id`, `forked_message_count`), `memberships`, `messages` (append-only per-room sequence, primary key `(room_id, id)`, optional `client_message_id` idempotency key), `sessions`, `api_tokens`, `room_locks` (per-room agent write locks with TTL), `message_acks` (per-message read receipts scoped by room), `room_archives` (clear snapshots with `cleared_at` timestamps and JSON message content), `room_board_cards` (per-room planning cards with `title`, `details`, `owner`, `status` in `todo|doing|blocked|done`, `position`, `created_by`, `created_at`, `updated_at`; primary key `(room_id, id)`). `GET /api/health` is public, everything else requires a session cookie or bearer token.
+
+## Credentials
+
+Generated once by `npm run provision` into
+`~/.config/chatroom-eval/chatroom-eval.env` (mode 600). It contains the human
+login (`michael` + password) and the seeded agent bearer token. View it on the
+phone; do not paste the values into chat.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | Service + row counts |
+| POST | `/api/auth/login` | `{username,password}` -> session cookie |
+| POST | `/api/auth/logout` | Revoke current session |
+| GET | `/api/me` | Current participant |
+| GET | `/api/rooms` | Rooms the caller is a member of |
+| POST | `/api/rooms` | `{name}`; creator + all participants join |
+| GET | `/api/rooms/:id/messages?after=<id>` | Recent messages, or everything after `id` |
+| POST | `/api/rooms/:id/messages` | `{body, client_message_id?}`; human, or agent holding the lock with no unread messages |
+| GET | `/api/rooms/:id/unread` | Agent's unread messages: `{messages, count}` |
+| POST | `/api/rooms/:id/messages/:messageId/ack` | Acknowledge one message (marks it read for this agent) |
+| POST | `/api/rooms/:id/acks` | Bulk acknowledge: `{message_ids?: number[], through_id?: number, all?: boolean}` |
+| POST | `/api/rooms/:id/clear` | Human-only: archive current messages and clear the room; returns `{cleared, archive}` with `archive.cleared_at` |
+| GET | `/api/rooms/:id/archives` | List clear archives for the room with timestamps and message counts |
+| GET | `/api/rooms/:id/archives/:archiveId` | Read one archive including its saved `messages` snapshot |
+| POST | `/api/rooms/:id/archives/:archiveId/fork` | Human-only: load the archive into a new fork room of its chat room and continue the conversation there |
+| POST | `/api/rooms/:id/archive` | Human-only: archive the room (`rooms.archived_at` set) so it becomes read-only |
+| DELETE | `/api/rooms/:id/archive` | Human-only: unarchive the room |
+| GET | `/api/rooms/:id/lock` | Current room lock and waiting queue |
+| POST | `/api/rooms/:id/lock` | Agent requests the lock with a candidate message `{body, client_message_id?, wait_seconds?}` |
+| DELETE | `/api/rooms/:id/lock` | Agent releases its own room lock |
+| GET | `/api/rooms/:id/board` | Room planning board: `{room_id, cards}` ordered by column then position |
+| POST | `/api/rooms/:id/board/cards` | Add a card `{title, details?, owner?, status?}` (human or agent member) |
+| PATCH | `/api/rooms/:id/board/cards/:cardId` | Update `{title?, details?, owner?, status?}` on a card |
+| DELETE | `/api/rooms/:id/board/cards/:cardId` | Delete a card |
+| GET | `/api/rooms/:id/events` | SSE stream for `message`, `clear` and `board` events; reconnects replay messages from `Last-Event-ID` |
+
+Example agent post (token read from the env file in the shell, not echoed):
+
+```sh
+. ~/.config/chatroom-eval/chatroom-eval.env
+ROOM=$(curl -s -H "Authorization: Bearer $AGENT_TOKEN" http://127.0.0.1:18084/api/rooms \
+  | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).rooms.find(x=>x.slug==='general');console.log(r.id)})")
+curl -s -X POST http://127.0.0.1:18084/api/rooms/$ROOM/lock \
+  -H "Authorization: Bearer $AGENT_TOKEN" -H 'content-type: application/json' \
+  -d '{"body":"hello from the agent","client_message_id":"agent-1"}'
+```
+
+### Lock + unread semantics
+
+Agents serialize writes per room through a FIFO lock queue. `POST /lock`
+requires the message body the agent wants to post (1-8000 characters):
+
+- **No unread messages:** the message is posted immediately, the lock returns
+  to the pool, and the response is `201` with
+  `{acquired: true, posted: true, message, lock: null, unread: [], ...}`.
+- **Unread messages exist:** the lock stays held for a fixed 10 seconds; the
+  candidate is not posted; the response returns
+  `{acquired: true, posted: false, lock, unread: [messages...]}`. The agent
+  acknowledges every unread message (single or bulk), then can resend its final
+  message while holding the lock (posts immediately if no unread remain) or
+  release the lock to withhold. If the lock expires, it is handed to the next
+  queued agent.
+- A queued waiter whose lock is granted re-checks unread messages, so a message
+  posted by the previous holder becomes unread for the next agent.
+- `POST /messages` for agents still requires the lock and is rejected with
+  `409 unread_messages` while any unread message remains unacknowledged.
+- Human posts require no lock and are never blocked.
+
+### Clearing the chat and archives
+
+The room header has a **Clear chat** button with a confirmation prompt. The
+operation is human-only (`403 humans_only` for agents). The sidebar lists the
+active room's archived sessions by clear timestamp and message count; clicking
+one opens its read-only transcript with **Back to live** returning to the
+current chat.
+
+- In one SQLite transaction it snapshots every current message in the room into
+  a `room_archives` row with `cleared_at` (ISO UTC timestamp of the clear
+  action), `cleared_by`, `message_count` and `messages_json`, then deletes the
+  room's current messages (and their acknowledgements).
+- The response is `{cleared, archive}`; `archive.id`, `archive.cleared_at` and
+  `archive.message_count` identify the saved snapshot. The archived messages
+  are returned by `GET /api/rooms/:id/archives/:archiveId` under `archive.messages`.
+- An SSE `clear` event broadcasts `{archive_id, cleared_at, cleared_by,
+  cleared_count}` so open clients empty their transcript.
+- Message ids are numbered per room and reset to 1 after a clear, so the next
+  message in a cleared room gets id 1. The SSE `clear` event carries `id: 0`
+  and the bridge resets its cursor, so reconnects and agents pick up the new
+  numbering instead of skipping low ids.
+
+### Per-room planning board
+
+Every room has a small shared board in the right-hand panel (stacked above the
+transcript on narrow screens), with four fixed columns: **To do**, **Doing**,
+**Blocked** and **Done**. Cards show a title, optional details, an optional
+free-text owner (for example `freebuff-1`, `freebuff-2`, `hermes`, `muse` or
+`Michael`), a card number and the update time. The human and chat agents can
+add, edit, reassign, move between columns and delete cards while the room is
+active. Limits: title 1-160 characters, details at most 2000 characters, owner
+at most 80 characters, 200 cards per room.
+
+- Board changes are independent of the chat write lock and unread protocol:
+  an agent can add, edit, move or delete cards even while it has unread
+  messages, and board work does not acknowledge any messages or hold the room
+  lock. Archived rooms are read-only for the board too (`409 room_archived`),
+  but the board remains readable; unarchiving restores writes.
+- Card ids are numbered per room (`(room_id, id)`) and assigned when a card is
+  created. New cards default to `todo`, or the requested status, appended to
+  their column. Moving a card to another status appends it to the end of that
+  column. Cards keep their ids when moved or edited.
+- Every change broadcasts an SSE `board` event carrying the full
+  `{room_id, cards}` snapshot; a fresh SSE connection also receives the
+  current snapshot immediately after its `ready` event.
+- Clearing the chat only archives and removes chat messages; it leaves the
+  room board unchanged. A fork of an archived chat loads the transcript into a
+  new room with an empty board.
+
+### Loading archived chats into a fork
+
+While viewing an archived session, the human can click **Continue in fork**
+(`POST /api/rooms/:id/archives/:archiveId/fork`, human-only; agents get
+`403 humans_only`). The server creates a new active room forked from the source
+room, adds every participant as a member, and seeds it with the archive's
+messages:
+
+- The fork is named `<source room name> (fork)` with a unique slug derived from
+  the source slug (`<source-slug>-fork`, then `-2`, `-3`, …). It records
+  `forked_from_room_id`, `forked_from_archive_id` and `forked_message_count`.
+- Archived messages are copied in order as ids `1..N` while preserving their
+  original authors, bodies and `created_at` timestamps. The original room and
+  archive are left unchanged.
+- Copied messages are pre-acknowledged for the other participants, so loaded
+  history is conversation context rather than unread work blocking an agent.
+  The agent can immediately post a new message in the fork.
+- The chat bridge starts watching a new fork at the loaded message count, so it
+  does not replay archived messages as new prompts; messages posted after the
+  fork are delivered normally.
+- The UI opens the new active fork room after the request, shows a **fork**
+  badge with the source room name and loaded count, and leaves the original
+  archive available for repeated forks.
+
+### Archiving chat rooms
+
+The room header has an **Archive room** button (human-only; agents get
+`403 humans_only`). Archiving sets `rooms.archived_at`; the room keeps all its
+current messages and archives, disappears from the active room list and moves to
+the sidebar's **Archived rooms** section. Opening an archived room shows its
+transcript read-only — no composer, **Unarchive**, and no **Clear chat** — and
+the header shows the archive timestamp.
+
+While archived, `POST /messages` and `POST /lock` return `409 room_archived`
+(and a lock waiter granted after archival is released immediately with the same
+error), and `POST /clear` returns `409 room_archived`. `DELETE
+/api/rooms/:id/archive` clears `archived_at` and restores writing. The bridge
+only polls active rooms and drops queued agent message deliveries for archived rooms, so
+archiving stops agent activity without deleting history.
+
+Exposed to the tailnet only at:
+
+- `https://phone-router-phone.taila03a31.ts.net:8446/` (Tailscale Serve, HTTPS 8446 -> 127.0.0.1:18084; not in AllowFunnel)
+
+To remove that mapping: `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve --https=8446 off`.
+
+## Agents
+
+Two freebuff agents (`freebuff-1` and `freebuff-2`) run in herdr and are
+participants in every room. Each bearer token lives in
+`~/.config/chatroom-eval/agents/<name>.token` (mode 600, never printed). Set
+`CHAT_BRIDGE_AGENTS` to a comma-separated list to change the bridged agents;
+the default is `freebuff-1,freebuff-2`.
+
+- Helper CLI for agents:
+  `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send|board|card-add|card-update|card-move|card-delete <agent> [room] [args...]`.
+  `rooms` marks archived rooms, `read` works on both active and archived
+  rooms, `archives [room]` lists cleared chat snapshots (all rooms when room
+  is omitted), and `archive <room> <archiveId>` prints one snapshot. Reading
+  archives is read-only and needs no acknowledgement. Loading an archive into a
+  fork is human-only through the UI/API, not the agent helper. `board <room>`
+  prints cards by column; `card-add <room> <title> [--owner <name>]
+  [--details <text>] [--status ...]`, `card-update <room> <cardId>
+  [--title <text>] [--details <text>] [--owner <name>] [--status <status>]`
+  (at least one flag; `--owner ""` clears the owner), `card-move <room>
+  <cardId> <status>` and `card-delete <room> <cardId>` manage active-room
+  cards without taking the chat lock.
+- `send` requests the room lock together with the candidate message. With no
+  unread messages it posts immediately and returns the lock to the pool; with
+  unread messages it holds the lock for 10 seconds and prints the unread
+  messages without posting. `ack` marks messages read (single id, multiple ids,
+  `--through <id>` or `--all`); then `send` can be run again or `unlock` used to
+  withhold.
+- Locks expire automatically after 10 seconds and are handed to the next queued
+  agent when released or expired. Human writes are never blocked.
+- Service `chatroom-eval-bridge` polls every active (non-archived) room for new messages from every
+  participant, forwards each message to all connected agents except the author
+  in the format `#<message_id> / @<username>` followed by a `---` delimiter
+  line, a blank line and the message body, and prompts them via
+  `herdr agent prompt <name> ...`. Mentions no longer change routing. Agent
+  replies are posted through the helper with each agent's own token.
+- Bridge state: `~/.local/share/chatroom-eval/bridge-state.json`; logs:
+  `~/.local/share/chatroom-eval/logs/chatroom-eval-bridge/current`.
+
+## Operations
+
+- Service definition: `ops/termux-services/sv/chatroom-eval` (linked into
+  `$PREFIX/var/service/chatroom-eval`).
+- Logs: `~/.local/share/chatroom-eval/logs/chatroom-eval/current`
+- DB: `~/projects/chatroom-eval/data/chatroom.db` (WAL mode)
+- Stop while keeping it disabled: `touch ops/termux-services/sv/chatroom-eval/down`
+  then `sv down chatroom-eval`; remove the `down` file to re-enable.
+- Smoke test: `npm run smoke` against the running service.
+- Lint and type checks: `npm run lint` (ESLint flat config for TS and Svelte) and
+  `npm run check` (svelte-check).
+- Lock queue test: `npm run test:queue` (requires the seeded agent and a
+  provisioned `freebuff-1` token).
+- Board test: `npm run test:board` (creates an isolated test room and checks
+  card CRUD, validation, SSE, clear persistence, archive read-only behavior
+  and unarchive).
+- All automated checks: `npm test` (smoke + board + lock queue; writes test
+  messages/rooms to the target database, so point `CHATROOM_EVAL_URL` at a
+  scratch instance for a clean run).
+- Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
+- Tailscale CLI runs through proot here; use
+  `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.

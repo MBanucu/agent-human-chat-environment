@@ -1,0 +1,13 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# termux-services runit service: chatroom-eval bridge to freebuff agents in herdr.
+set -eu
+exec 2>&1
+
+HOME="${HOME:-/data/data/com.termux/files/home}"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+PATH="$PREFIX/bin:$HOME/bin:$PATH"
+export HOME PREFIX PATH
+
+APP_DIR="$HOME/projects/chatroom-eval"
+cd "$APP_DIR"
+exec "$PREFIX/bin/node" scripts/chat-bridge.ts
