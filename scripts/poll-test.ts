@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Automated poll-plugin test for chatroom-eval. Run against a scratch service.
+// Automated poll-plugin test for agent-human-chat-environment. Run against a scratch service.
 import { join } from 'node:path';
 import { parseEnvFile, resolveConfigDir, sleep, type Room } from './lib/common.ts';
 import type { Poll, PollResponse, RoomPollsResponse } from './plugins/polls.ts';
 
-const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
-const envFile = process.env.CHATROOM_EVAL_ENV ?? join(configDir, 'chatroom-eval.env');
+const envFile = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_ENV ?? join(configDir, 'agent-human-chat-environment.env');
 const env = parseEnvFile(envFile);
 const agentToken = env.AGENT_TOKEN;
 const agentName = env.AGENT_USERNAME ?? 'hermes';

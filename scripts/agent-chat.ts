@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Small CLI for chatroom-eval agent participants. Reads the agent token from a mode-600 file.
+// Small CLI for agent-human-chat-environment agent participants. Reads the agent token from a mode-600 file.
 // Usage (Node >= 22.18 runs TypeScript directly through type stripping):
 //   node scripts/agent-chat.ts rooms <agent>
 //   node scripts/agent-chat.ts read <agent> <room-slug-or-id> [afterId]
@@ -29,7 +29,7 @@ import {
 import type { ApiOptions, PluginCliContext } from './lib/plugin-cli.ts';
 import { pluginCliUsage, runPluginCli } from './plugins/index.ts';
 
-const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
 
 const [command, name, roomArg, ...rest] = process.argv.slice(2);

@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path';
 import { resolveConfigDir } from './lib/common.ts';
 
 const configDir = resolveConfigDir();
-const envFile = join(configDir, 'chatroom-eval.env');
-const appDir = resolve(process.env.CHATROOM_EVAL_APP_DIR ?? process.cwd());
+const envFile = join(configDir, 'agent-human-chat-environment.env');
+const appDir = resolve(process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_APP_DIR ?? process.cwd());
 
 if (existsSync(envFile)) {
 	console.log(`Kept existing ${envFile}`);
@@ -19,7 +19,7 @@ chmodSync(configDir, 0o700);
 const humanPassword = randomBytes(18).toString('base64url');
 const agentToken = `cre_${randomBytes(32).toString('base64url')}`;
 
-const content = `# chatroom-eval local evaluation credentials (mode 600; do not commit).
+const content = `# agent-human-chat-environment local evaluation credentials (mode 600; do not commit).
 DATABASE_PATH=${join(appDir, 'data', 'chatroom.db')}
 HUMAN_USERNAME=michael
 HUMAN_DISPLAY_NAME=Michael

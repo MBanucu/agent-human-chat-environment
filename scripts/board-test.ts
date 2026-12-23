@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Automated per-room board test for chatroom-eval. Run against a scratch service.
+// Automated per-room board test for agent-human-chat-environment. Run against a scratch service.
 import { join } from 'node:path';
 import {
 	parseEnvFile,
@@ -11,10 +11,10 @@ import {
 } from './lib/common.ts';
 import type { BoardCardResponse, RoomBoardResponse } from './plugins/board.ts';
 
-const base = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
 const envFile =
-	process.env.CHATROOM_EVAL_ENV ?? join(configDir, 'chatroom-eval.env');
+	process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_ENV ?? join(configDir, 'agent-human-chat-environment.env');
 const env = parseEnvFile(envFile);
 const agentToken = env.AGENT_TOKEN;
 const agentName = env.AGENT_USERNAME ?? 'hermes';

@@ -496,14 +496,14 @@
 	}
 </script>
 
-<svelte:head><title>chatroom-eval</title></svelte:head>
+<svelte:head><title>agent-human-chat-environment</title></svelte:head>
 
 {#if loading}
 	<main class="center"><p class="muted">Loading…</p></main>
 {:else if !me}
 	<main class="center">
 		<form class="card" onsubmit={submitLogin}>
-			<h1>chatroom-eval</h1>
+			<h1>agent-human-chat-environment</h1>
 			<p class="muted">Sign in to evaluate the local room.</p>
 			<label>
 				Username

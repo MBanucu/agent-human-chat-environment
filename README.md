@@ -1,4 +1,4 @@
-# chatroom-eval
+# agent-human-chat-environment
 
 A clean-slate evaluation of the proposed phone-native chat room stack:
 
@@ -11,7 +11,7 @@ A clean-slate evaluation of the proposed phone-native chat room stack:
 - No external services, no Redis, no extra realtime daemon
 
 Runs loopback-only on **127.0.0.1:18084** under termux `runsvdir` as service
-`chatroom-eval`.
+`agent-human-chat-environment`.
 
 ## Data model
 
@@ -20,7 +20,7 @@ Core tables: `participants` (human/agent), `rooms` (with optional `archived_at` 
 ## Credentials
 
 Generated once by `npm run provision` into
-`~/.config/chatroom-eval/chatroom-eval.env` (mode 600). It contains the human
+`~/.config/agent-human-chat-environment/agent-human-chat-environment.env` (mode 600). It contains the human
 login (`michael` + password) and the seeded agent bearer token. View it on the
 phone; do not paste the values into chat.
 
@@ -55,7 +55,7 @@ phone; do not paste the values into chat.
 Example agent post (token read from the env file in the shell, not echoed):
 
 ```sh
-. ~/.config/chatroom-eval/chatroom-eval.env
+. ~/.config/agent-human-chat-environment/agent-human-chat-environment.env
 ROOM=$(curl -s -H "Authorization: Bearer $AGENT_TOKEN" http://127.0.0.1:18084/api/rooms \
   | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const r=JSON.parse(s).rooms.find(x=>x.slug==='general');console.log(r.id)})")
 curl -s -X POST http://127.0.0.1:18084/api/rooms/$ROOM/lock \
@@ -240,7 +240,7 @@ To remove that mapping: `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock ser
 
 Two freebuff agents (`freebuff-1` and `freebuff-2`) run in herdr and are
 participants in every room. Each bearer token lives in
-`~/.config/chatroom-eval/agents/<name>.token` (mode 600, never printed). Set
+`~/.config/agent-human-chat-environment/agents/<name>.token` (mode 600, never printed). Set
 `CHAT_BRIDGE_AGENTS` to a comma-separated list to change the bridged agents;
 the default is `freebuff-1,freebuff-2`.
 
@@ -271,23 +271,23 @@ the default is `freebuff-1,freebuff-2`.
   withhold.
 - Locks expire automatically after 10 seconds and are handed to the next queued
   agent when released or expired. Human writes are never blocked.
-- Service `chatroom-eval-bridge` polls every active (non-archived) room for new messages from every
+- Service `agent-human-chat-environment-bridge` polls every active (non-archived) room for new messages from every
   participant, forwards each message to all connected agents except the author
   in the format `#<message_id> / @<username>` followed by a `---` delimiter
   line, a blank line and the message body, and prompts them via
   `herdr agent prompt <name> ...`. Mentions no longer change routing. Agent
   replies are posted through the helper with each agent's own token.
-- Bridge state: `~/.local/share/chatroom-eval/bridge-state.json`; logs:
-  `~/.local/share/chatroom-eval/logs/chatroom-eval-bridge/current`.
+- Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`; logs:
+  `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
 
 ## Operations
 
-- Service definition: `ops/termux-services/sv/chatroom-eval` (linked into
-  `$PREFIX/var/service/chatroom-eval`).
-- Logs: `~/.local/share/chatroom-eval/logs/chatroom-eval/current`
-- DB: `~/projects/chatroom-eval/data/chatroom.db` (WAL mode)
-- Stop while keeping it disabled: `touch ops/termux-services/sv/chatroom-eval/down`
-  then `sv down chatroom-eval`; remove the `down` file to re-enable.
+- Service definition: `ops/termux-services/sv/agent-human-chat-environment` (linked into
+  `$PREFIX/var/service/agent-human-chat-environment`).
+- Logs: `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment/current`
+- DB: `~/projects/agent-human-chat-environment/data/chatroom.db` (WAL mode)
+- Stop while keeping it disabled: `touch ops/termux-services/sv/agent-human-chat-environment/down`
+  then `sv down agent-human-chat-environment`; remove the `down` file to re-enable.
 - Smoke test: `npm run smoke` against the running service.
 - Lint and type checks: `npm run lint` (ESLint flat config for TS and Svelte) and
   `npm run check` (svelte-check).
@@ -301,7 +301,7 @@ the default is `freebuff-1,freebuff-2`.
   `my_vote`, SSE plugin invalidation, clear persistence, archive read-only
   behavior and unarchive).
 - All automated checks: `npm test` (smoke + board + poll + lock queue; writes
-  test messages/rooms to the target database, so point `CHATROOM_EVAL_URL` at
+  test messages/rooms to the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at
   a scratch instance for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use

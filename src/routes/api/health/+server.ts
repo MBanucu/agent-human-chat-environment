@@ -9,7 +9,7 @@ export const GET: RequestHandler = () => {
 	return json(
 		{
 			ok: true,
-			service: 'chatroom-eval',
+			service: 'agent-human-chat-environment',
 			rooms,
 			messages,
 			time: new Date().toISOString()

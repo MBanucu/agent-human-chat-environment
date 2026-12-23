@@ -7,8 +7,8 @@ PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 PATH="$PREFIX/bin:$PATH"
 export HOME PREFIX PATH
 
-LOG_ROOT="$HOME/.local/share/chatroom-eval/logs"
-LOG_DIR="$LOG_ROOT/chatroom-eval"
+LOG_ROOT="$HOME/.local/share/agent-human-chat-environment/logs"
+LOG_DIR="$LOG_ROOT/agent-human-chat-environment-bridge"
 mkdir -p "$LOG_DIR"
 if [ ! -f "$LOG_DIR/config" ]; then
   printf 's1000000\nn5\n' > "$LOG_DIR/config"

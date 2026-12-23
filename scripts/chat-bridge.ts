@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bridge: watches chatroom-eval rooms for every participant's messages and forwards them to
+// Bridge: watches agent-human-chat-environment rooms for every participant's messages and forwards them to
 // herdr agents. Agents reply through scripts/agent-chat.ts using their own bearer token file.
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ import {
 	type RoomListResponse
 } from './lib/common.ts';
 
-const BASE = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
 const AGENTS = (process.env.CHAT_BRIDGE_AGENTS ?? 'freebuff-1,freebuff-2')
 	.split(',')
@@ -26,7 +26,7 @@ const AGENTS = (process.env.CHAT_BRIDGE_AGENTS ?? 'freebuff-1,freebuff-2')
 const HERDR_BIN = process.env.HERDR_BIN ?? join(homedir(), 'bin', 'herdr');
 const STATE_FILE =
 	process.env.CHAT_BRIDGE_STATE ??
-	join(homedir(), '.local', 'share', 'chatroom-eval', 'bridge-state.json');
+	join(homedir(), '.local', 'share', 'agent-human-chat-environment', 'bridge-state.json');
 const POLL_MS = Number(process.env.CHAT_BRIDGE_POLL_MS ?? 1500);
 const PROMPT_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_PROMPT_TIMEOUT_MS ?? 600000);
 
