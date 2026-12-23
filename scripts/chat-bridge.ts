@@ -1,0 +1,339 @@
+#!/usr/bin/env node
+// Bridge: watches chatroom-eval rooms for every participant's messages and forwards them to
+// herdr agents. Agents reply through scripts/agent-chat.ts using their own bearer token file.
+import { execFile } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import {
+	errorMessage,
+	formatAgentPrompt,
+	readAgentToken,
+	resolveConfigDir,
+	sleep,
+	type Message,
+	type MessageListResponse,
+	type Room,
+	type RoomListResponse
+} from './lib/common.ts';
+
+const BASE = process.env.CHATROOM_EVAL_URL ?? 'http://127.0.0.1:18084';
+const CONFIG_DIR = resolveConfigDir();
+const AGENTS = (process.env.CHAT_BRIDGE_AGENTS ?? 'freebuff-1,freebuff-2')
+	.split(',')
+	.map((name) => name.trim())
+	.filter(Boolean);
+const HERDR_BIN = process.env.HERDR_BIN ?? join(homedir(), 'bin', 'herdr');
+const STATE_FILE =
+	process.env.CHAT_BRIDGE_STATE ??
+	join(homedir(), '.local', 'share', 'chatroom-eval', 'bridge-state.json');
+const POLL_MS = Number(process.env.CHAT_BRIDGE_POLL_MS ?? 1500);
+const PROMPT_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_PROMPT_TIMEOUT_MS ?? 600000);
+
+type QueuedMessage = Message & { roomSlug: string; roomName: string };
+
+type BridgeApiOptions = {
+	method?: 'GET' | 'POST';
+	token?: string;
+	body?: unknown;
+};
+
+type ApiErrorPayload = { error?: unknown };
+
+type RunResult = {
+	ok: boolean;
+	stdout: string;
+	stderr: string;
+	error: string | null;
+};
+
+type AgentListEntry = {
+	name?: string;
+	agent_name?: string;
+	agent?: { name?: string };
+	id?: string;
+	agent_status?: string;
+	status?: string;
+	turn?: { phase?: string };
+};
+
+const queues = new Map<string, QueuedMessage[]>(AGENTS.map((name) => [name, []]));
+const cursors = new Map<string, number>();
+const clearMarkers = new Map<string, string | null>();
+let rooms: Room[] = [];
+let watcherToken = '';
+
+function log(...args: unknown[]): void {
+	console.log(new Date().toISOString(), ...args);
+}
+
+function tokenFor(name: string): string {
+	return readAgentToken(name, join(CONFIG_DIR, 'agents'));
+}
+
+async function api<T>(path: string, options: BridgeApiOptions = {}): Promise<T> {
+	const { method = 'GET', token = watcherToken, body } = options;
+	const response = await fetch(`${BASE}${path}`, {
+		method,
+		headers: {
+			authorization: `Bearer ${token}`,
+			...(body ? { 'content-type': 'application/json' } : {})
+		},
+		body: body ? JSON.stringify(body) : undefined
+	});
+	const data = (await response.json().catch(() => ({}))) as T & ApiErrorPayload;
+	if (!response.ok) {
+		throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${response.status}`);
+	}
+	return data;
+}
+
+function loadState(): void {
+	try {
+		const raw: unknown = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+		if (!raw || typeof raw !== 'object') return;
+		const state = raw as { cursors?: unknown };
+		if (!state.cursors || typeof state.cursors !== 'object') return;
+		for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
+			if (Number.isInteger(cursor)) cursors.set(roomId, cursor as number);
+		}
+	} catch {
+		// first run
+	}
+}
+
+function saveState(): void {
+	mkdirSync(dirname(STATE_FILE), { recursive: true, mode: 0o700 });
+	writeFileSync(
+		STATE_FILE,
+		JSON.stringify(
+			{ cursors: Object.fromEntries(cursors), updatedAt: new Date().toISOString() },
+			null,
+			2
+		),
+		{ mode: 0o600 }
+	);
+}
+
+function targetsFor(message: Message): string[] {
+	const author = String(message.author.username).toLowerCase();
+	return AGENTS.filter((agent) => agent.toLowerCase() !== author);
+}
+
+function run(cmd: string, args: string[], timeout: number): Promise<RunResult> {
+	return new Promise((resolve) => {
+		execFile(
+			cmd,
+			args,
+			{
+				timeout,
+				maxBuffer: 8 * 1024 * 1024,
+				env: { ...process.env, PATH: `${join(homedir(), 'bin')}:${process.env.PATH ?? ''}` }
+			},
+			(error, stdout, stderr) => {
+				resolve({
+					ok: !error,
+					stdout: String(stdout ?? ''),
+					stderr: String(stderr ?? ''),
+					error: error?.message ?? null
+				});
+			}
+		);
+	});
+}
+
+async function agentStatus(name: string): Promise<string | null> {
+	const result = await run(HERDR_BIN, ['agent', 'list'], 10000);
+	if (!result.ok) return null;
+	try {
+		const parsed = JSON.parse(result.stdout) as {
+			result?: { agents?: AgentListEntry[] };
+			agents?: AgentListEntry[];
+		};
+		const list = parsed.result?.agents ?? parsed.agents ?? [];
+		const agent = list.find(
+			(entry) =>
+				entry.name === name ||
+				entry.agent_name === name ||
+				entry.agent?.name === name ||
+				entry.id === name
+		);
+		if (!agent) return 'missing';
+		return agent.agent_status ?? agent.status ?? agent.turn?.phase ?? 'unknown';
+	} catch {
+		return null;
+	}
+}
+
+async function pollRoom(room: Room): Promise<void> {
+	const cursor = cursors.get(room.id) ?? 0;
+	const data = await api<MessageListResponse>(`/api/rooms/${room.id}/messages?after=${cursor}`, {
+		token: watcherToken
+	});
+	const messages = data.messages ?? [];
+	if (!messages.length) return;
+	let changed = false;
+	for (const message of messages) {
+		if (message.id > (cursors.get(room.id) ?? 0)) {
+			cursors.set(room.id, message.id);
+			changed = true;
+		}
+		const targets = targetsFor(message);
+		if (targets.length === 0) {
+			log(
+				`message ${message.id} in #${room.slug} from ${message.author.username} has no other connected agent; ignored`
+			);
+			continue;
+		}
+		const entry: QueuedMessage = { ...message, roomSlug: room.slug, roomName: room.name };
+		for (const target of targets) {
+			const queue = queues.get(target);
+			if (
+				queue &&
+				!queue.some((queued) => queued.id === message.id && queued.roomSlug === room.slug)
+			) {
+				queue.push(entry);
+			}
+		}
+		log(
+			`routed message ${message.id} in #${room.slug} from ${message.author.username} to ${targets.join(',')}`
+		);
+	}
+	if (changed) saveState();
+}
+
+async function worker(name: string): Promise<void> {
+	log(`worker ready for ${name}`);
+	const queue = queues.get(name);
+	if (!queue) return;
+	for (;;) {
+		if (!queue.length) {
+			await sleep(POLL_MS);
+			continue;
+		}
+		const status = await agentStatus(name);
+		if (status === 'missing') {
+			await sleep(5000);
+			continue;
+		}
+		if (status === 'working' || status === 'blocked') {
+			await sleep(POLL_MS);
+			continue;
+		}
+		if (status !== 'idle' && status !== 'done' && status !== 'unknown') {
+			await sleep(POLL_MS);
+			continue;
+		}
+		const first = queue[0];
+		if (!first) continue;
+		const roomSlug = first.roomSlug;
+		const batch: QueuedMessage[] = [];
+		while (queue.length && batch.length < 3 && queue[0]?.roomSlug === roomSlug) {
+			const next = queue.shift();
+			if (next) batch.push(next);
+		}
+		const prompt = formatAgentPrompt(batch);
+		log(
+			`prompting ${name} in #${roomSlug} with message ids ${batch.map((message) => message.id).join(',')} (status ${status})`
+		);
+		const result = await run(
+			HERDR_BIN,
+			['agent', 'prompt', name, prompt, '--wait', '--timeout', String(PROMPT_TIMEOUT_MS)],
+			PROMPT_TIMEOUT_MS + 30000
+		);
+		if (!result.ok) {
+			log(`prompt failed for ${name}: ${result.error ?? ''} ${result.stderr.slice(0, 300)}`);
+			queue.unshift(...batch);
+			await sleep(5000);
+			continue;
+		}
+		log(`prompt finished for ${name}`);
+		await sleep(500);
+	}
+}
+
+async function main(): Promise<void> {
+	watcherToken = tokenFor(AGENTS[0] ?? '');
+	const roomData = await api<RoomListResponse>('/api/rooms', { token: watcherToken });
+	rooms = roomData.rooms ?? [];
+	if (!rooms.length) throw new Error('no accessible rooms');
+	loadState();
+	for (const room of rooms) {
+		if (!cursors.has(room.id)) {
+			const data = await api<MessageListResponse>(`/api/rooms/${room.id}/messages`, {
+				token: watcherToken
+			});
+			const latest = Math.max(0, ...(data.messages ?? []).map((message) => message.id));
+			cursors.set(room.id, latest);
+			log(`baseline #${room.slug} message id ${latest}`);
+		}
+	}
+	saveState();
+	clearForRooms(rooms);
+	log(`bridge started rooms=${rooms.map((room) => `#${room.slug}`).join(',')} agents=${AGENTS.join(',')}`);
+	for (const name of AGENTS) void worker(name);
+	for (;;) {
+		try {
+			await refreshRooms();
+		} catch (error: unknown) {
+			log(`room refresh error: ${errorMessage(error)}`);
+		}
+		for (const room of rooms) {
+			try {
+				await pollRoom(room);
+			} catch (error: unknown) {
+				log(`poll #${room.slug} error: ${errorMessage(error)}`);
+			}
+		}
+		await sleep(POLL_MS);
+	}
+}
+
+function clearForRooms(fresh: Room[]): void {
+	const activeFresh = fresh.filter((room) => !room.archived_at);
+	for (const room of activeFresh) {
+		const nextClear = room.cleared_at ?? null;
+		if (!cursors.has(room.id)) {
+			const imported = room.forked_message_count ?? 0;
+			cursors.set(room.id, imported);
+			saveState();
+			log(
+				imported > 0
+					? `watching new fork room #${room.slug} (${room.id}) with ${imported} imported archived message(s) as read`
+					: `watching new room #${room.slug} (${room.id})`
+			);
+		} else if (clearMarkers.has(room.id) && clearMarkers.get(room.id) !== nextClear) {
+			cursors.set(room.id, 0);
+			saveState();
+			let dropped = 0;
+			for (const [name, queue] of queues) {
+				const kept = queue.filter((entry) => entry.room_id !== room.id);
+				dropped += queue.length - kept.length;
+				if (kept.length !== queue.length) queues.set(name, kept);
+			}
+			log(
+				`room #${room.slug} cleared; reset cursor to 0, dropped ${dropped} queued message(s)`
+			);
+		}
+		clearMarkers.set(room.id, nextClear);
+	}
+	const activeIds = new Set(activeFresh.map((room) => room.id));
+	for (const [name, queue] of queues) {
+		const kept = queue.filter((entry) => activeIds.has(entry.room_id));
+		if (kept.length !== queue.length) {
+			queues.set(name, kept);
+			log(`dropped ${queue.length - kept.length} queued message(s) for archived room(s) for ${name}`);
+		}
+	}
+	rooms = activeFresh;
+}
+
+async function refreshRooms(): Promise<void> {
+	const fresh = (await api<RoomListResponse>('/api/rooms', { token: watcherToken })).rooms ?? [];
+	clearForRooms(fresh);
+}
+
+main().catch((error: unknown) => {
+	console.error('bridge fatal:', errorMessage(error));
+	process.exit(1);
+});

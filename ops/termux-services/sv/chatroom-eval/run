@@ -1,0 +1,28 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# termux-services runit service: chatroom-eval SvelteKit/Node server.
+# Loopback only on port 18084; exposes no Serve/Funnel mapping on its own.
+set -eu
+exec 2>&1
+
+HOME="${HOME:-/data/data/com.termux/files/home}"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+PATH="$PREFIX/bin:$PATH"
+export HOME PREFIX PATH
+
+APP_DIR="$HOME/projects/chatroom-eval"
+ENV_FILE="$HOME/.config/chatroom-eval/chatroom-eval.env"
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "[chatroom-eval] missing env file: $ENV_FILE" >&2
+  exit 1
+fi
+
+set -a
+. "$ENV_FILE"
+set +a
+
+cd "$APP_DIR"
+export NODE_ENV=production
+export HOST=127.0.0.1
+export PORT="${PORT:-18084}"
+exec "$PREFIX/bin/node" build

@@ -1,0 +1,8 @@
+node_modules/
+.svelte-kit/
+build/
+data/
+.env
+.env.*
+ops/termux-services/sv/*/supervise/
+ops/termux-services/sv/*/log/supervise/

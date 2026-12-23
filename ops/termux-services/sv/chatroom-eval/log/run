@@ -1,0 +1,16 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+exec 2>&1
+
+HOME="${HOME:-/data/data/com.termux/files/home}"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+PATH="$PREFIX/bin:$PATH"
+export HOME PREFIX PATH
+
+LOG_ROOT="$HOME/.local/share/chatroom-eval/logs"
+LOG_DIR="$LOG_ROOT/chatroom-eval"
+mkdir -p "$LOG_DIR"
+if [ ! -f "$LOG_DIR/config" ]; then
+  printf 's1000000\nn5\n' > "$LOG_DIR/config"
+fi
+exec "$PREFIX/bin/svlogd" -tt "$LOG_DIR"
