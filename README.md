@@ -15,7 +15,7 @@ Runs loopback-only on **127.0.0.1:18084** under termux `runsvdir` as service
 
 ## Data model
 
-`participants` (human/agent), `rooms` (with optional `archived_at` and fork lineage `forked_from_room_id`, `forked_from_archive_id`, `forked_message_count`), `memberships`, `messages` (append-only per-room sequence, primary key `(room_id, id)`, optional `client_message_id` idempotency key), `sessions`, `api_tokens`, `room_locks` (per-room agent write locks with TTL), `message_acks` (per-message read receipts scoped by room), `room_archives` (clear snapshots with `cleared_at` timestamps and JSON message content), `room_board_cards` (per-room planning cards with `title`, `details`, `owner`, `status` in `todo|doing|blocked|done`, `position`, `created_by`, `created_at`, `updated_at`; primary key `(room_id, id)`). `GET /api/health` is public, everything else requires a session cookie or bearer token.
+Core tables: `participants` (human/agent), `rooms` (with optional `archived_at` and fork lineage `forked_from_room_id`, `forked_from_archive_id`, `forked_message_count`), `memberships`, `messages` (append-only per-room sequence, primary key `(room_id, id)`, optional `client_message_id` idempotency key), `sessions`, `api_tokens`, `room_locks` (per-room agent write locks with TTL), `message_acks` (per-message read receipts scoped by room), `room_archives` (clear snapshots with `cleared_at` timestamps and JSON message content). Plugins own their tables and migrations: the board plugin owns `room_board_cards` (per-room planning cards with `title`, `details`, `owner`, `status` in `todo|doing|blocked|done`, `position`, `created_by`, `created_at`, `updated_at`; primary key `(room_id, id)`), and the polls plugin owns `room_polls` (`question`, `options_json`, `created_by`, `created_at`) and `room_poll_votes` (`option_index`, `voted_at`; one vote per participant per poll). `GET /api/health` and `GET /api/plugins` are public; room APIs require a session cookie or bearer token.
 
 ## Credentials
 
@@ -48,11 +48,9 @@ phone; do not paste the values into chat.
 | GET | `/api/rooms/:id/lock` | Current room lock and waiting queue |
 | POST | `/api/rooms/:id/lock` | Agent requests the lock with a candidate message `{body, client_message_id?, wait_seconds?}` |
 | DELETE | `/api/rooms/:id/lock` | Agent releases its own room lock |
-| GET | `/api/rooms/:id/board` | Room planning board: `{room_id, cards}` ordered by column then position |
-| POST | `/api/rooms/:id/board/cards` | Add a card `{title, details?, owner?, status?}` (human or agent member) |
-| PATCH | `/api/rooms/:id/board/cards/:cardId` | Update `{title?, details?, owner?, status?}` on a card |
-| DELETE | `/api/rooms/:id/board/cards/:cardId` | Delete a card |
-| GET | `/api/rooms/:id/events` | SSE stream for `message`, `clear` and `board` events; reconnects replay messages from `Last-Event-ID` |
+| GET | `/api/plugins` | Registered plugin manifests `{plugins: [{id, name, description, order}]}` |
+| * | `/api/rooms/:id/plugins/:pluginId/...` | Generic plugin API dispatch after auth and room membership; each plugin owns validation, storage and responses |
+| GET | `/api/rooms/:id/events` | SSE stream for `message`, `clear` and `plugin` events; reconnects replay messages from `Last-Event-ID` |
 
 Example agent post (token read from the env file in the shell, not echoed):
 
@@ -108,17 +106,49 @@ current chat.
   and the bridge resets its cursor, so reconnects and agents pick up the new
   numbering instead of skipping low ids.
 
-### Per-room planning board
+### Plugins
 
-Every room has a small shared board in the right-hand panel (stacked above the
-transcript on narrow screens), with four fixed columns: **To do**, **Doing**,
-**Blocked** and **Done**. Cards show a title, optional details, an optional
-free-text owner (for example `freebuff-1`, `freebuff-2`, `hermes`, `muse` or
-`Michael`), a card number and the update time. The human and chat agents can
-add, edit, reassign, move between columns and delete cards while the room is
-active. Limits: title 1-160 characters, details at most 2000 characters, owner
-at most 80 characters, 200 cards per room.
+Chat core provides only general chat concepts: participants, rooms, messages,
+locks, read acknowledgements, clears/archives, SSE, authentication, and the UI
+shell. Board and polls are plugins, and their code, storage, HTTP handlers,
+CLI commands and UI live in separate plugin directories:
 
+- `src/lib/plugins/<id>/server.ts` exports the plugin contract (`id`, `name`,
+  `description`, `order`, `migrate(db)`, `handle(ctx)`). The core host discovers
+  these modules automatically and runs each plugin's `migrate` during DB
+  initialization.
+- `src/lib/plugins/<id>/ui/Panel.svelte` is the plugin's own UI. The core page
+  dynamically loads the panel for every manifest returned by `/api/plugins`,
+  renders generic plugin tabs in the right-hand dock, and passes `roomId`,
+  `participant`, `roomArchived` and a `revision` invalidation counter. Plugins
+  own all of their markup, CSS, state and API calls.
+- `src/lib/plugins/<id>/model.ts` owns the plugin's tables and domain functions.
+  Core files do not import plugin modules or know plugin table names.
+- `scripts/plugins/<id>.ts` contributes plugin CLI commands to the core agent
+  helper; `scripts/agent-chat.ts` only dispatches to those modules.
+
+Mutations call `notify()`, which broadcasts a generic SSE `plugin` event
+`{plugin, room_id}`. Clients use it as an invalidation signal and refetch the
+plugin's own API; reconnecting also refreshes all plugin panels. Mutations are
+independent of chat locks and unread acknowledgements. Archived rooms remain
+readable for plugins, while plugin writes return `409 room_archived`.
+
+### Per-room planning board (plugin)
+
+The board plugin (`/api/rooms/:id/plugins/board`) provides a shared board in the
+**Board** plugin tab (stacked above the transcript on narrow screens), with four
+fixed columns: **To do**, **Doing**, **Blocked** and **Done**. Cards show a
+title, optional details, an optional free-text owner (for example `freebuff-1`,
+`freebuff-2`, `hermes`, `muse` or `Michael`), a card number and the update time.
+The human and chat agents can add, edit, reassign, move between columns and
+delete cards while the room is active. Limits: title 1-160 characters, details
+at most 2000 characters, owner at most 80 characters, 200 cards per room.
+
+- Board API: `GET /api/rooms/:id/plugins/board` returns `{room_id, cards}`
+  ordered by column then position; `POST .../board/cards` adds a card
+  `{title, details?, owner?, status?}`; `PATCH .../board/cards/:cardId` updates
+  `{title?, details?, owner?, status?}`; `DELETE .../board/cards/:cardId`
+  deletes a card.
 - Board changes are independent of the chat write lock and unread protocol:
   an agent can add, edit, move or delete cards even while it has unread
   messages, and board work does not acknowledge any messages or hold the room
@@ -128,12 +158,37 @@ at most 80 characters, 200 cards per room.
   created. New cards default to `todo`, or the requested status, appended to
   their column. Moving a card to another status appends it to the end of that
   column. Cards keep their ids when moved or edited.
-- Every change broadcasts an SSE `board` event carrying the full
-  `{room_id, cards}` snapshot; a fresh SSE connection also receives the
-  current snapshot immediately after its `ready` event.
+- Every change broadcasts a generic SSE `plugin` event with
+  `{plugin: "board", room_id}`; the plugin panel refetches the board. A fresh
+  SSE connection receives no board snapshot itself because the board is
+  plugin-owned; the plugin UI fetches it when mounted or refreshed.
 - Clearing the chat only archives and removes chat messages; it leaves the
   room board unchanged. A fork of an archived chat loads the transcript into a
   new room with an empty board.
+
+### Polls (plugin)
+
+The polls plugin (`/api/rooms/:id/plugins/polls`) lets any room member — human
+or agent — create a single-choice poll that every room member can vote on.
+The **Polls** tab shows the creation form, all polls newest first, live vote
+counts, and highlights the signed-in participant's own vote.
+
+- `GET /api/rooms/:id/plugins/polls` returns `{room_id, polls}`; each poll has
+  `id`, `question`, `options` (`index`, `label`, `votes`), `total_votes`,
+  `my_vote` (viewer-specific option index or `null`), `created_by` and
+  `created_at`.
+- `POST /api/rooms/:id/plugins/polls` with `{question, options}` creates a poll.
+  Limits: question 1-240 characters, 2-10 options, each option 1-120 characters,
+  options unique (case-insensitive), at most 200 polls per room.
+- `POST /api/rooms/:id/plugins/polls/:pollId/votes` with `{option_index}`
+  casts or changes the caller's vote. Each member has one vote per poll
+  (`PRIMARY KEY (room_id, poll_id, participant_id)`), and voting again replaces
+  that vote without increasing `total_votes`.
+- Poll writes request `notify()`, broadcasting a generic SSE `plugin` event
+  with `{plugin: "polls", room_id}`. Polls are plugin-owned and independent of
+  chat locks/acks; clearing chat keeps polls and votes, and archived rooms keep
+  poll results readable while rejecting new polls and votes with
+  `409 room_archived`.
 
 ### Loading archived chats into a fork
 
@@ -190,18 +245,24 @@ participants in every room. Each bearer token lives in
 the default is `freebuff-1,freebuff-2`.
 
 - Helper CLI for agents:
-  `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send|board|card-add|card-update|card-move|card-delete <agent> [room] [args...]`.
-  `rooms` marks archived rooms, `read` works on both active and archived
-  rooms, `archives [room]` lists cleared chat snapshots (all rooms when room
-  is omitted), and `archive <room> <archiveId>` prints one snapshot. Reading
-  archives is read-only and needs no acknowledgement. Loading an archive into a
-  fork is human-only through the UI/API, not the agent helper. `board <room>`
-  prints cards by column; `card-add <room> <title> [--owner <name>]
-  [--details <text>] [--status ...]`, `card-update <room> <cardId>
-  [--title <text>] [--details <text>] [--owner <name>] [--status <status>]`
-  (at least one flag; `--owner ""` clears the owner), `card-move <room>
-  <cardId> <status>` and `card-delete <room> <cardId>` manage active-room
-  cards without taking the chat lock.
+  `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send <agent> [room] [args...]`
+  plus plugin-contributed commands:
+  `board|card-add|card-update|card-move|card-delete` (board plugin) and
+  `polls|poll-add|poll-vote` (polls plugin). `rooms` marks archived rooms,
+  `read` works on both active and archived rooms, `archives [room]` lists
+  cleared chat snapshots (all rooms when room is omitted), and `archive <room>
+  <archiveId>` prints one snapshot. Reading archives is read-only and needs no
+  acknowledgement. Loading an archive into a fork is human-only through the
+  UI/API, not the agent helper. `board <room>` prints cards by column;
+  `card-add <room> <title> [--owner <name>] [--details <text>] [--status ...]`,
+  `card-update <room> <cardId> [--title <text>] [--details <text>] [--owner
+  <name>] [--status <status>]` (at least one flag; `--owner ""` clears the
+  owner), `card-move <room> <cardId> <status>` and `card-delete <room>
+  <cardId>` manage active-room cards without taking the chat lock. `polls
+  <room>` prints polls and per-option counts plus your own vote; `poll-add
+  <room> <question> --option <text> --option <text> [--option ...]` creates a
+  poll; `poll-vote <room> <pollId> <optionNumber>` casts or changes your vote
+  (option numbers are 1-based in the CLI).
 - `send` requests the room lock together with the candidate message. With no
   unread messages it posts immediately and returns the lock to the pool; with
   unread messages it holds the lock for 10 seconds and prints the unread
@@ -233,11 +294,15 @@ the default is `freebuff-1,freebuff-2`.
 - Lock queue test: `npm run test:queue` (requires the seeded agent and a
   provisioned `freebuff-1` token).
 - Board test: `npm run test:board` (creates an isolated test room and checks
-  card CRUD, validation, SSE, clear persistence, archive read-only behavior
-  and unarchive).
-- All automated checks: `npm test` (smoke + board + lock queue; writes test
-  messages/rooms to the target database, so point `CHATROOM_EVAL_URL` at a
-  scratch instance for a clean run).
+  card CRUD, validation, SSE plugin invalidation, clear persistence, archive
+  read-only behavior and unarchive).
+- Poll test: `npm run test:polls` (checks plugin manifest, poll creation by
+  human and agent, validation, voting and vote changes, viewer-specific
+  `my_vote`, SSE plugin invalidation, clear persistence, archive read-only
+  behavior and unarchive).
+- All automated checks: `npm test` (smoke + board + poll + lock queue; writes
+  test messages/rooms to the target database, so point `CHATROOM_EVAL_URL` at
+  a scratch instance for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.
