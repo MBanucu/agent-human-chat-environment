@@ -10,6 +10,35 @@ concrete evidence from the diff or the command output.
 - Fail: drive-by renames, reformatting, refactors or new features outside the
   issue.
 
+## CC-BOYSCOUT — bounded local cleanup
+
+Cross-reference `CC-SCOPE`: improvements stay inside the files and functions
+already being changed by the task.
+
+- Pass: local cleanup inside code the task already edits — removing dead code
+  or unused imports, simplifying guard clauses and nesting, clarifying unclear
+  local names, deleting stale narration; no unrelated files or public behavior
+  changed.
+- Fail: using Boy Scout as cover for unrelated rewrites, whole-file reformatting
+  or scope creep, or leaving obvious local mess in code you are already
+  changing.
+
+Example (pass — local guard-clause cleanup in a function the task changes):
+
+```ts
+if (ctx.roomArchived) return json({ error: 'room_archived' }, 409);
+if (ctx.auth.kind !== 'human') return json({ error: 'humans_only' }, 403);
+```
+
+Example (fail — scope creep in the same diff):
+
+```ts
+// Unrelated file reformatted or refactored while fixing an unrelated bug.
+function formatPath(parts: string[]) {
+	return parts.filter(Boolean).join('/');
+}
+```
+
 ## CC-BOUNDARY — boundaries and ownership
 
 - Pass: work stays in the current worktree; no live service, live DB, herdr or
