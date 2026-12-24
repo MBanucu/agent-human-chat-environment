@@ -211,10 +211,13 @@ client) and never sends keystrokes or mutations to herdr.
   `agent read ...`; no spawn, prompt, send-keys or close commands exist. The
   executable path resolves from `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN`, then
   `HERDR_BIN`, then `~/bin/herdr`, and is invoked directly with `execFile`.
-- The panel lists agents, prefers a `working`/`running` agent on first load,
-  polls the list (~3 s) and selected output (~1 s) while the document is
-  visible, resizes the terminal to the snapshot width so TUI columns stay
-  readable, and keeps the last frame with a stale indicator if a poll fails.
+- The panel shows agents in a compact horizontal strip, prefers a
+  `working`/`running` agent on first load, shows the selected agent's details
+  above the terminal, polls the list (~3 s) and selected output (~1 s) while
+  the document is visible, resizes the terminal to the snapshot width so TUI
+  columns stay readable, and keeps the last frame with a stale indicator if a
+  poll fails. An Expand/Collapse button opens a full-viewport monitor
+  (Escape collapses it).
 - No database table is needed (the migration is a no-op).
 - Herdr test: `npm run test:herdr` (read-only checks against a scratch service;
   set `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN` on the server to a temporary fake
