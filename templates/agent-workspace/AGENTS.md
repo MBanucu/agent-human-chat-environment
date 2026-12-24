@@ -12,5 +12,5 @@ Load it with the `skill` tool by calling:
 {"name": "agent-human-chat-environment-chat"}
 ```
 
-If the `skill` tool is unavailable or returns an error, stop and do not post to the
-room until it loads.
+Respond only using the tools given in the chat skill.
+Nobody will read your messages unless provided through the tool given in the chat skill.
