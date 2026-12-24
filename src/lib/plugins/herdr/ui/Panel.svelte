@@ -31,8 +31,9 @@
 	let outputStale = $state(false);
 	let snapshot = $state<{ ansi: string; lines: number; source: string } | null>(null);
 	let termHost = $state<HTMLDivElement | undefined>(undefined);
-	let termWidth = $state(640);
-	let termHeight = $state(240);
+	let expanded = $state(false);
+
+	const selectedAgent = $derived(agents.find((agent) => agent.name === selectedName) ?? null);
 
 	let term: XTermTerminal | null = null;
 	let timer: ReturnType<typeof setInterval> | null = null;
@@ -89,6 +90,10 @@
 			term = null;
 		}
 	});
+
+	function handleKeydown(event: KeyboardEvent): void {
+		if (expanded && event.key === 'Escape') expanded = false;
+	}
 
 	function handleVisibility(): void {
 		if (document.hidden || destroyed) return;
@@ -175,8 +180,6 @@
 		term.resize(cols, rows);
 		term.reset();
 		term.write(ansi);
-		termWidth = Math.round(cols * 6.2) + 16;
-		termHeight = Math.round(rows * 15) + 16;
 	}
 
 	function reconcileSelection(list: AgentSummary[]): void {
@@ -304,17 +307,28 @@
 	}
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 {#if !isHuman}
 	<div class="herdr-plugin">
 		<p class="muted small herdr-human-only">Herdr monitor is available to human viewers only.</p>
 	</div>
 {:else}
-	<div class="herdr-plugin">
+	<div class="herdr-plugin {expanded ? 'expanded' : ''}">
 		<div class="herdr-head">
 			<div class="herdr-head-copy">
 				<span class="readonly-badge">Read-only live view</span>
 				<span class="muted small">Monitoring only; input is disabled.</span>
 			</div>
+			<button
+				type="button"
+				class="expand-toggle"
+				aria-label={expanded ? 'Collapse monitor' : 'Expand monitor'}
+				aria-expanded={expanded}
+				onclick={() => (expanded = !expanded)}
+			>
+				{expanded ? 'Collapse' : 'Expand'}
+			</button>
 		</div>
 		{#if roomArchived}
 			<p class="muted small herdr-archived">
@@ -348,20 +362,38 @@
 									· {agent.outcome}{/if}
 							</span>
 							{#if agent.title}<span class="agent-title">{agent.title}</span>{/if}
-							{#if agent.cwd}<span class="agent-cwd">{agent.cwd}</span>{/if}
 						</button>
 					{/each}
 				{/if}
 			</div>
 			<div class="herdr-viewer">
 				{#if goneHint}<p class="muted small herdr-gone">{goneHint}</p>{/if}
-				{#if !selectedName}
-					<p class="muted small">Select an agent to view its terminal.</p>
-				{:else}
+				{#if selectedName}
 					<div class="herdr-viewer-head">
-						<strong>{selectedName}</strong>
-						{#if outputStale}<span class="stale-badge">stale</span>{/if}
+						<div class="viewer-main">
+							<strong class="viewer-name">{selectedName}</strong>
+							{#if selectedAgent}
+								<span class="status-badge {statusClass(selectedAgent.status)}">
+									{statusLabel(selectedAgent.status)}
+								</span>
+							{/if}
+							{#if outputStale}<span class="stale-badge">stale</span>{/if}
+							{#if selectedAgent}
+								<span class="viewer-meta">
+									{selectedAgent.agent ?? 'agent'}{#if selectedAgent.phase} · {selectedAgent.phase}{/if}
+									{#if selectedAgent.outcome} · {selectedAgent.outcome}{/if}
+								</span>
+							{/if}
+						</div>
+						{#if selectedAgent?.title}
+							<span class="viewer-detail viewer-title">{selectedAgent.title}</span>
+						{/if}
+						{#if selectedAgent?.cwd}
+							<span class="viewer-detail viewer-cwd">{selectedAgent.cwd}</span>
+						{/if}
 					</div>
+				{:else}
+					<p class="muted small">Select an agent to view its terminal.</p>
 				{/if}
 				{#if outputError}
 					<p class="error small herdr-output-error">
@@ -369,11 +401,7 @@
 					</p>
 				{/if}
 				<div class="herdr-scroll" aria-label="Read-only terminal output">
-					<div
-						class="herdr-term-host"
-						bind:this={termHost}
-						style={`width:${termWidth}px;height:${termHeight}px`}
-					></div>
+					<div class="herdr-term-host" bind:this={termHost}></div>
 				</div>
 			</div>
 		</div>
@@ -382,9 +410,25 @@
 
 <style>
 	.herdr-plugin {
+		height: 100%;
+		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.55rem;
+		gap: 0.4rem;
+	}
+
+	.herdr-plugin.expanded {
+		position: fixed;
+		inset: 0.5rem;
+		z-index: 1000;
+		height: auto;
+		max-height: none;
+		background: var(--panel);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		padding: 0.65rem;
+		box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
+		overflow: hidden;
 	}
 
 	.herdr-head {
@@ -392,16 +436,27 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 0.4rem;
+		flex: 0 0 auto;
 	}
 
 	.herdr-head-copy {
 		display: flex;
-		flex-direction: column;
-		gap: 0.15rem;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+
+	.expand-toggle {
+		flex-shrink: 0;
+		font-size: 0.68rem;
+		padding: 0.2rem 0.45rem;
+		border-radius: 6px;
 	}
 
 	.readonly-badge {
-		align-self: flex-start;
+		align-self: center;
 		font-size: 0.62rem;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
@@ -413,33 +468,35 @@
 	}
 
 	.herdr-layout {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		gap: 0.55rem;
-		align-items: start;
-	}
-
-	@media (min-width: 1100px) {
-		.herdr-layout {
-			grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
-		}
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
 	}
 
 	.herdr-list {
 		display: flex;
-		flex-direction: column;
+		flex-direction: row;
+		flex-wrap: nowrap;
 		gap: 0.35rem;
-		max-height: 60vh;
-		overflow-y: auto;
+		overflow-x: auto;
+		overflow-y: hidden;
+		max-height: none;
+		flex: 0 0 auto;
+		padding-bottom: 2px;
 	}
 
 	.herdr-agent {
 		display: flex;
 		flex-direction: column;
 		gap: 0.18rem;
-		width: 100%;
+		flex: 0 0 auto;
+		width: min(170px, 60vw);
+		max-width: 200px;
+		min-width: 0;
 		text-align: left;
-		padding: 0.45rem 0.5rem;
+		padding: 0.32rem 0.45rem;
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		background: var(--panel-2);
@@ -500,8 +557,7 @@
 	}
 
 	.agent-meta,
-	.agent-title,
-	.agent-cwd {
+	.agent-title {
 		font-size: 0.65rem;
 		color: var(--muted);
 		overflow: hidden;
@@ -514,17 +570,58 @@
 	}
 
 	.herdr-viewer {
+		flex: 1;
+		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.35rem;
+		gap: 0.25rem;
 		min-width: 0;
 	}
 
 	.herdr-viewer-head {
 		display: flex;
-		align-items: center;
-		gap: 0.4rem;
+		flex-direction: column;
+		gap: 0.1rem;
 		font-size: 0.78rem;
+		min-width: 0;
+		flex: 0 0 auto;
+	}
+
+	.viewer-main {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+
+	.viewer-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
+	}
+
+	.viewer-meta {
+		font-size: 0.65rem;
+		color: var(--muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
+	}
+
+	.viewer-detail {
+		font-size: 0.65rem;
+		color: var(--muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		min-width: 0;
+	}
+
+	.viewer-title {
+		color: #cbd5e1;
 	}
 
 	.stale-badge {
@@ -538,8 +635,10 @@
 	}
 
 	.herdr-scroll {
+		flex: 1;
+		min-height: 72px;
+		max-height: none;
 		overflow: auto;
-		max-height: 65vh;
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		background: #0b1220;
@@ -547,7 +646,7 @@
 
 	.herdr-term-host {
 		display: block;
-		min-width: 0;
+		width: max-content;
 	}
 
 	.herdr-term-host :global(.xterm) {
