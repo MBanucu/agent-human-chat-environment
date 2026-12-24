@@ -111,8 +111,8 @@ current chat.
 
 Chat core provides only general chat concepts: participants, rooms, messages,
 locks, read acknowledgements, clears/archives, SSE, authentication, and the UI
-shell. Board, polls and herdr are plugins, and their code, storage, HTTP handlers,
-CLI commands and UI live in separate plugin directories:
+shell. Board, polls, agents and herdr are plugins, and their code, storage, HTTP
+handlers, CLI commands and UI live in separate plugin directories:
 
 - `src/lib/plugins/<id>/server.ts` exports the plugin contract (`id`, `name`,
   `description`, `order`, `migrate(db)`, `handle(ctx)`). The core host discovers
@@ -185,6 +185,39 @@ at most 2000 characters, owner at most 80 characters, 200 cards per room.
 - Clearing the chat only archives and removes chat messages; it leaves the
   room board unchanged. A fork of an archived chat loads the transcript into a
   new room with an empty board.
+
+### Agents (plugin)
+
+The agents plugin (`/api/rooms/:id/plugins/agents`) lets a human spawn a new
+Freebuff chat agent from the chat server. It provisions the new `freebuff-N`
+participant, its mode-600 token file, its workspace from
+`templates/agent-workspace/` and its room memberships, then creates a herdr tab
+and starts `freebuff` in that workspace. It never sends a startup prompt or
+posts a chat message on spawn.
+
+- `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
+  `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
+  natural username order; spawned agents include `spawn_kind`, `spawned`,
+  `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at` and
+  `spawned_by`, while other agents have `spawned: false` and `null` spawn fields.
+  Tokens, token hashes and token file paths are never returned.
+- `POST /api/rooms/:id/plugins/agents/spawn` is human-only (`403 humans_only`
+  for agents), returns `409 room_archived` in archived rooms and `409
+  agent_spawn_in_progress` while another spawn runs. It ignores the request
+  body, runs `herdr tab create --cwd <workspace> --label <username> --no-focus`
+  then `herdr agent start <username> --kind freebuff --pane <paneId> --timeout
+  120000`, records the `spawned_agents` row, calls `notify()` and returns `201
+  {agent}`. Any failure rolls back the participant, token file, workspace and
+  created tab and returns `502 herdr_spawn_failed`.
+- Configuration overrides: `AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR`,
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT`,
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR`,
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR` and
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN` (then `HERDR_BIN`, then
+  `~/bin/herdr`).
+- Agents test: `npm run test:agents` (scratch-service checks; full spawn checks
+  run only with `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake
+  herdr).
 
 ### Herdr monitor (plugin)
 
@@ -360,11 +393,16 @@ the default is `freebuff-1,freebuff-2`.
 - Settings test: `npm run test:settings` (checks plugin manifest enable state,
   human-only toggling, validation, SSE `plugins` invalidation,
   `403 plugin_disabled` enforcement, data preservation and re-enable behavior).
+- Agents test: `npm run test:agents` (checks the agents plugin list and auth
+  rules, plus opt-in full spawn checks via
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr; when the
+  opt-in variable is unset it prints SKIP and does not spawn anything).
 - Herdr test: `npm run test:herdr` (read-only checks for the herdr monitor:
   human-only auth, list/output validation, and no-mutation behavior).
-- All automated checks: `npm test` (smoke + board + poll + settings + herdr +
-  lock queue; writes test messages/rooms to the target database, so point
-  `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance for a clean run).
+- All automated checks: `npm test` (smoke + board + poll + agents + settings +
+  herdr + lock queue; writes test messages/rooms to the target database, so
+  point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance for a clean
+  run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.

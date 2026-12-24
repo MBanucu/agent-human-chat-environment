@@ -1,0 +1,149 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export type SpawnedBySummary = {
+	participant_id: string;
+	username: string;
+	display_name: string;
+};
+
+export type AgentEntryDto = {
+	participant_id: string;
+	username: string;
+	display_name: string;
+	spawn_kind: string | null;
+	spawned: boolean;
+	workspace_path: string | null;
+	herdr_tab_id: string | null;
+	herdr_pane_id: string | null;
+	spawned_at: string | null;
+	spawned_by: SpawnedBySummary | null;
+};
+
+export type RoomAgentsDto = {
+	room_id: string;
+	agents: AgentEntryDto[];
+};
+
+type AgentRow = {
+	participant_id: string;
+	username: string;
+	display_name: string;
+	kind: string | null;
+	workspace_path: string | null;
+	herdr_tab_id: string | null;
+	herdr_pane_id: string | null;
+	spawned_at: string | null;
+	spawned_by: string | null;
+	spawner_username: string | null;
+	spawner_display_name: string | null;
+};
+
+const AGENT_SELECT = `
+	SELECT p.id AS participant_id, p.username, p.display_name,
+	       s.kind, s.workspace_path, s.herdr_tab_id, s.herdr_pane_id, s.spawned_at,
+	       s.spawned_by, sp.username AS spawner_username, sp.display_name AS spawner_display_name
+	FROM participants p
+	LEFT JOIN spawned_agents s ON s.participant_id = p.id
+	LEFT JOIN participants sp ON sp.id = s.spawned_by
+	WHERE p.kind = 'agent'
+`;
+
+function toAgentEntry(row: AgentRow): AgentEntryDto {
+	const spawned = row.kind !== null;
+	return {
+		participant_id: row.participant_id,
+		username: row.username,
+		display_name: row.display_name,
+		spawn_kind: spawned ? row.kind : null,
+		spawned,
+		workspace_path: spawned ? row.workspace_path : null,
+		herdr_tab_id: spawned ? row.herdr_tab_id : null,
+		herdr_pane_id: spawned ? row.herdr_pane_id : null,
+		spawned_at: spawned ? row.spawned_at : null,
+		spawned_by:
+			spawned && row.spawned_by && row.spawner_username
+				? {
+						participant_id: row.spawned_by,
+						username: row.spawner_username,
+						display_name: row.spawner_display_name ?? row.spawner_username
+					}
+				: null
+	};
+}
+
+function tokenizeUsername(value: string): { text?: string; number?: number }[] {
+	const tokens: { text?: string; number?: number }[] = [];
+	const pattern = /(\d+)|(\D+)/g;
+	for (const match of value.matchAll(pattern)) {
+		if (match[1] !== undefined) {
+			tokens.push({ number: Number(match[1]) });
+		} else if (match[2] !== undefined) {
+			tokens.push({ text: match[2].toLocaleLowerCase('en-US') });
+		}
+	}
+	return tokens;
+}
+
+function compareUsernames(a: string, b: string): number {
+	const left = tokenizeUsername(a);
+	const right = tokenizeUsername(b);
+	const length = Math.min(left.length, right.length);
+	for (let index = 0; index < length; index += 1) {
+		const l = left[index];
+		const r = right[index];
+		if (l.text !== undefined && r.text !== undefined) {
+			if (l.text !== r.text) return l.text < r.text ? -1 : 1;
+		} else if (l.number !== undefined && r.number !== undefined) {
+			if (l.number !== r.number) return l.number - r.number;
+		} else if (l.number !== undefined) {
+			return -1;
+		} else {
+			return 1;
+		}
+	}
+	if (left.length !== right.length) return left.length - right.length;
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function listAgents(db: DatabaseSync, roomId: string): RoomAgentsDto {
+	const rows = db.prepare(AGENT_SELECT).all() as unknown as AgentRow[];
+	const agents = rows
+		.map(toAgentEntry)
+		.sort((left, right) => compareUsernames(left.username, right.username));
+	return { room_id: roomId, agents };
+}
+
+export function getAgentEntry(db: DatabaseSync, participantId: string): AgentEntryDto | null {
+	const row = db
+		.prepare(`${AGENT_SELECT} AND p.id = ?`)
+		.get(participantId) as unknown as AgentRow | undefined;
+	return row ? toAgentEntry(row) : null;
+}
+
+export type InsertSpawnedAgentInput = {
+	participantId: string;
+	username: string;
+	kind: string;
+	herdrTabId: string;
+	herdrPaneId: string;
+	workspacePath: string;
+	spawnedAt: string;
+	spawnedBy: string;
+};
+
+export function insertSpawnedAgent(db: DatabaseSync, input: InsertSpawnedAgentInput): void {
+	db.prepare(
+		`INSERT INTO spawned_agents
+		 (participant_id, username, kind, herdr_tab_id, herdr_pane_id, workspace_path, spawned_at, spawned_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+	).run(
+		input.participantId,
+		input.username,
+		input.kind,
+		input.herdrTabId,
+		input.herdrPaneId,
+		input.workspacePath,
+		input.spawnedAt,
+		input.spawnedBy
+	);
+}
