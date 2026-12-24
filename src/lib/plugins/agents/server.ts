@@ -22,12 +22,13 @@ import {
 	resolveWorkspaceRoot
 } from '../../server/agent-provisioning';
 import {
+	closeSpawnedAgent,
 	getAgentEntry,
-	getAgentTerminationTarget,
+	getSpawnedAgentTarget,
 	insertSpawnedAgent,
 	listAgents,
 	terminateSpawnedAgent,
-	type AgentTerminationTarget
+	type SpawnedAgentTarget
 } from './model';
 
 const execFileAsync = promisify(execFile);
@@ -162,7 +163,7 @@ function parseHerdrAgentList(stdout: string): HerdrAgentListEntry[] | null {
 	return agents;
 }
 
-async function closeHerdrAgent(target: AgentTerminationTarget): Promise<boolean> {
+async function closeHerdrAgent(target: SpawnedAgentTarget): Promise<boolean> {
 	if (target.herdrTabId && (await closeHerdrTab(target.herdrTabId, target.herdrPaneId))) {
 		return true;
 	}
@@ -265,7 +266,7 @@ async function handleTerminate(ctx: PluginRequestContext, username: string): Pro
 	if (ctx.auth.kind !== 'human') return json({ error: 'humans_only' }, 403);
 	if (ctx.roomArchived) return json({ error: 'room_archived' }, 409);
 
-	const target = getAgentTerminationTarget(ctx.db, username);
+	const target = getSpawnedAgentTarget(ctx.db, username);
 	if (!target) return json({ error: 'agent_not_found' }, 404);
 	if (!target.spawned) return json({ error: 'agent_not_spawned' }, 409);
 	if (target.terminatedAt) {
@@ -296,6 +297,24 @@ async function handleTerminate(ctx: PluginRequestContext, username: string): Pro
 	}
 }
 
+async function handleClose(ctx: PluginRequestContext, username: string): Promise<Response> {
+	if (ctx.auth.kind !== 'human') return json({ error: 'humans_only' }, 403);
+	if (ctx.roomArchived) return json({ error: 'room_archived' }, 409);
+
+	const target = getSpawnedAgentTarget(ctx.db, username);
+	if (!target) return json({ error: 'agent_not_found' }, 404);
+	if (!target.spawned) return json({ error: 'agent_not_spawned' }, 409);
+	if (!target.terminatedAt) return json({ error: 'agent_not_terminated' }, 409);
+
+	if (!target.closedAt) {
+		closeSpawnedAgent(ctx.db, target.participantId, new Date().toISOString());
+		ctx.notify();
+	}
+	const agent = getAgentEntry(ctx.db, target.participantId, readFreebuffSessionIds());
+	if (!agent) return json({ error: 'agent_not_found' }, 404);
+	return json({ agent });
+}
+
 function migrate(db: DatabaseSync): void {
 	db.exec(`
 		CREATE TABLE IF NOT EXISTS spawned_agents (
@@ -307,6 +326,7 @@ function migrate(db: DatabaseSync): void {
 			workspace_path TEXT NOT NULL,
 			spawned_at TEXT NOT NULL,
 			terminated_at TEXT,
+			closed_at TEXT,
 			spawned_by TEXT REFERENCES participants(id) ON DELETE SET NULL
 		);
 	`);
@@ -315,6 +335,9 @@ function migrate(db: DatabaseSync): void {
 	}[];
 	if (!columns.some((column) => column.name === 'terminated_at')) {
 		db.exec('ALTER TABLE spawned_agents ADD COLUMN terminated_at TEXT');
+	}
+	if (!columns.some((column) => column.name === 'closed_at')) {
+		db.exec('ALTER TABLE spawned_agents ADD COLUMN closed_at TEXT');
 	}
 }
 
@@ -333,6 +356,9 @@ const agentsPlugin: ChatPlugin = {
 		}
 		if (ctx.method === 'POST' && ctx.path.length === 2 && ctx.path[1] === 'terminate') {
 			return handleTerminate(ctx, ctx.path[0]);
+		}
+		if (ctx.method === 'POST' && ctx.path.length === 2 && ctx.path[1] === 'close') {
+			return handleClose(ctx, ctx.path[0]);
 		}
 		return json({ error: 'not_found' }, 404);
 	}

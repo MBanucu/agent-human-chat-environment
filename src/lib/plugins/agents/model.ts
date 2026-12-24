@@ -17,6 +17,7 @@ export type AgentEntryDto = {
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
 	terminated_at: string | null;
+	closed_at: string | null;
 	spawned_by: SpawnedBySummary | null;
 	freebuff_session_id: string | null;
 };
@@ -36,6 +37,7 @@ type AgentRow = {
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
 	terminated_at: string | null;
+	closed_at: string | null;
 	spawned_by: string | null;
 	spawner_username: string | null;
 	spawner_display_name: string | null;
@@ -44,7 +46,7 @@ type AgentRow = {
 const AGENT_SELECT = `
 	SELECT p.id AS participant_id, p.username, p.display_name,
 	       s.kind, s.workspace_path, s.herdr_tab_id, s.herdr_pane_id, s.spawned_at,
-	       s.terminated_at,
+	       s.terminated_at, s.closed_at,
 	       s.spawned_by, sp.username AS spawner_username, sp.display_name AS spawner_display_name
 	FROM participants p
 	LEFT JOIN spawned_agents s ON s.participant_id = p.id
@@ -65,6 +67,7 @@ function toAgentEntry(row: AgentRow, freebuffSessionIds: Map<string, string>): A
 		herdr_pane_id: spawned ? row.herdr_pane_id : null,
 		spawned_at: spawned ? row.spawned_at : null,
 		terminated_at: spawned ? row.terminated_at : null,
+		closed_at: spawned ? row.closed_at : null,
 		spawned_by:
 			spawned && row.spawned_by && row.spawner_username
 				? {
@@ -116,7 +119,7 @@ export function listAgents(
 	roomId: string,
 	freebuffSessionIds: Map<string, string>
 ): RoomAgentsDto {
-	const rows = db.prepare(AGENT_SELECT).all() as unknown as AgentRow[];
+	const rows = db.prepare(`${AGENT_SELECT} AND s.closed_at IS NULL`).all() as unknown as AgentRow[];
 	const agents = rows
 		.map((row) => toAgentEntry(row, freebuffSessionIds))
 		.sort((left, right) => compareUsernames(left.username, right.username));
@@ -134,38 +137,40 @@ export function getAgentEntry(
 	return row ? toAgentEntry(row, freebuffSessionIds) : null;
 }
 
-export type AgentTerminationTarget = {
+export type SpawnedAgentTarget = {
 	participantId: string;
 	username: string;
 	spawned: boolean;
 	herdrTabId: string | null;
 	herdrPaneId: string | null;
 	terminatedAt: string | null;
+	closedAt: string | null;
 };
 
-type AgentTerminationRow = {
+type SpawnedAgentRow = {
 	participant_id: string;
 	username: string;
 	spawned_participant_id: string | null;
 	herdr_tab_id: string | null;
 	herdr_pane_id: string | null;
 	terminated_at: string | null;
+	closed_at: string | null;
 };
 
-export function getAgentTerminationTarget(
+export function getSpawnedAgentTarget(
 	db: DatabaseSync,
 	username: string
-): AgentTerminationTarget | null {
+): SpawnedAgentTarget | null {
 	const row = db
 		.prepare(
 			`SELECT p.id AS participant_id, p.username,
 			        s.participant_id AS spawned_participant_id,
-			        s.herdr_tab_id, s.herdr_pane_id, s.terminated_at
+			        s.herdr_tab_id, s.herdr_pane_id, s.terminated_at, s.closed_at
 			 FROM participants p
 			 LEFT JOIN spawned_agents s ON s.participant_id = p.id
 			 WHERE p.username = ? AND p.kind = 'agent'`
 		)
-		.get(username) as unknown as AgentTerminationRow | undefined;
+		.get(username) as unknown as SpawnedAgentRow | undefined;
 	if (!row) return null;
 	return {
 		participantId: row.participant_id,
@@ -173,8 +178,20 @@ export function getAgentTerminationTarget(
 		spawned: row.spawned_participant_id !== null,
 		herdrTabId: row.herdr_tab_id,
 		herdrPaneId: row.herdr_pane_id,
-		terminatedAt: row.terminated_at
+		terminatedAt: row.terminated_at,
+		closedAt: row.closed_at
 	};
+}
+
+export function closeSpawnedAgent(
+	db: DatabaseSync,
+	participantId: string,
+	closedAt: string
+): void {
+	db.prepare('UPDATE spawned_agents SET closed_at = ? WHERE participant_id = ?').run(
+		closedAt,
+		participantId
+	);
 }
 
 export function terminateSpawnedAgent(
