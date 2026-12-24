@@ -193,7 +193,10 @@ Freebuff chat agent from the chat server. It provisions the new `freebuff-N`
 participant, its mode-600 token file, its workspace from
 `templates/agent-workspace/` and its room memberships, then creates a herdr tab
 and starts `freebuff` in that workspace. It never sends a startup prompt or
-posts a chat message on spawn.
+posts a chat message on spawn. The **Agents** plugin tab lists every agent in the
+room with its spawned/existing metadata and gives human viewers a one-click
+**Spawn freebuff agent** button; agents and archived rooms see the list
+read-only without the button.
 
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
@@ -330,9 +333,13 @@ To remove that mapping: `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock ser
 
 Two freebuff agents (`freebuff-1` and `freebuff-2`) run in herdr and are
 participants in every room. Each bearer token lives in
-`~/.config/agent-human-chat-environment/agents/<name>.token` (mode 600, never printed). Set
-`CHAT_BRIDGE_AGENTS` to a comma-separated list to change the bridged agents;
-the default is `freebuff-1,freebuff-2`.
+`~/.config/agent-human-chat-environment/agents/<name>.token` (mode 600, never
+printed). By default the bridge discovers agents dynamically from those
+`*.token` file names on every poll cycle, so a newly provisioned agent is
+picked up within one poll interval (default 1500 ms) without a bridge restart;
+a removed token file stops that agent's worker cleanly. Set
+`CHAT_BRIDGE_AGENTS` to a comma-separated list to use a fixed explicit roster
+instead; an empty or whitespace-only value behaves like unset.
 
 - Helper CLI for agents:
   `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send <agent> [room] [args...]`
