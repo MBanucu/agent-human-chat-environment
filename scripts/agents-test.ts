@@ -120,6 +120,7 @@ type AgentEntry = {
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
 	terminated_at: string | null;
+	closed_at: string | null;
 	spawned_by: SpawnedBy | null;
 	freebuff_session_id: string | null;
 };
@@ -177,6 +178,7 @@ check(
 				(agent.herdr_pane_id === null || typeof agent.herdr_pane_id === 'string') &&
 				(agent.spawned_at === null || typeof agent.spawned_at === 'string') &&
 				(agent.terminated_at === null || typeof agent.terminated_at === 'string') &&
+				(agent.closed_at === null || typeof agent.closed_at === 'string') &&
 				(agent.freebuff_session_id === null ||
 					(typeof agent.freebuff_session_id === 'string' &&
 						agent.freebuff_session_id.length > 0)) &&
@@ -561,7 +563,28 @@ if (!spawned || !spawnedToken) {
 			'archived room rejects terminate',
 			archivedTerminate.status === 409 && archivedTerminate.data.error === 'room_archived'
 		);
+		const archivedClose = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`/api/rooms/${archivedRoom.id}/plugins/agents/${encodeURIComponent(username)}/close`,
+			{}
+		);
+		check(
+			'archived room rejects close',
+			archivedClose.status === 409 && archivedClose.data.error === 'room_archived'
+		);
 	}
+
+	const activeClose = await call<ErrorResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/close`,
+		{}
+	);
+	check(
+		'close rejects an active spawned agent with agent_not_terminated',
+		activeClose.status === 409 && activeClose.data.error === 'agent_not_terminated'
+	);
 
 	resetHerdrControl();
 	const terminateRes = await call<SpawnResponse>(
@@ -645,6 +668,84 @@ if (!spawned || !spawnedToken) {
 		secondTerminate.status === 200 &&
 			secondTerminate.data.agent?.terminated_at === terminated?.terminated_at &&
 			herdrLogLines().length === logCountBeforeSecond
+	);
+
+	const agentClose = await call<ErrorResponse>(
+		agentHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/close`,
+		{}
+	);
+	check(
+		'agent bearer token cannot close agents',
+		agentClose.status === 403 && agentClose.data.error === 'humans_only'
+	);
+
+	const unknownClose = await call<ErrorResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(`freebuff-missing-${Date.now()}`)}/close`,
+		{}
+	);
+	check(
+		'unknown username close returns agent_not_found',
+		unknownClose.status === 404 && unknownClose.data.error === 'agent_not_found'
+	);
+
+	if (nonSpawned) {
+		const nonSpawnedClose = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(nonSpawned.username)}/close`,
+			{}
+		);
+		check(
+			'non-spawned agent close returns agent_not_spawned',
+			nonSpawnedClose.status === 409 && nonSpawnedClose.data.error === 'agent_not_spawned'
+		);
+	}
+
+	const closeLogStart = herdrLogLines().length;
+	const closeRes = await call<SpawnResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/close`,
+		{}
+	);
+	const closed = closeRes.data.agent;
+	check(
+		'human closes a terminated agent and gets the updated DTO',
+		closeRes.status === 200 &&
+			closed?.participant_id === spawned.participant_id &&
+			closed?.spawned === true &&
+			typeof closed?.closed_at === 'string' &&
+			!Number.isNaN(Date.parse(closed.closed_at)) &&
+			closed?.terminated_at === terminated?.terminated_at,
+		closed?.closed_at ?? `status ${closeRes.status}`
+	);
+	check(
+		'close does not run herdr commands and keeps the workspace',
+		herdrLogLines().length === closeLogStart && existsSync(workspacePath)
+	);
+
+	const listedAfterClose = await call<AgentsResponse>(humanHeaders, 'GET', agentsBase);
+	check(
+		'GET omits closed agents',
+		listedAfterClose.status === 200 &&
+			!(listedAfterClose.data.agents ?? []).some(
+				(agent) => agent.participant_id === spawned.participant_id
+			)
+	);
+
+	const secondClose = await call<SpawnResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/close`,
+		{}
+	);
+	check(
+		'second close is idempotent and keeps the first closed_at',
+		secondClose.status === 200 && secondClose.data.agent?.closed_at === closed?.closed_at
 	);
 
 	resetHerdrControl();
