@@ -114,9 +114,25 @@ async function createHerdrTab(
 	return parseTabCreate(result.stdout);
 }
 
-async function startHerdrAgent(username: string, paneId: string): Promise<boolean> {
+async function startHerdrAgent(
+	username: string,
+	paneId: string,
+	model: string | null
+): Promise<boolean> {
+	const agentArgs = model ? ['--', '--model', model] : [];
 	const result = await runHerdr(
-		['agent', 'start', username, '--kind', 'freebuff', '--pane', paneId, '--timeout', '120000'],
+		[
+			'agent',
+			'start',
+			username,
+			'--kind',
+			'freebuff',
+			'--pane',
+			paneId,
+			'--timeout',
+			'120000',
+			...agentArgs
+		],
 		AGENT_START_TIMEOUT_MS
 	);
 	return result.ok;
@@ -191,10 +207,26 @@ function removeTokenFile(path: string): void {
 	}
 }
 
+function parseSpawnModel(value: unknown): { ok: true; model: string | null } | { ok: false } {
+	if (value === undefined || value === null) return { ok: true, model: null };
+	if (typeof value !== 'string') return { ok: false };
+	const model = value.trim();
+	if (!model) return { ok: true, model: null };
+	if (model.length > 120) return { ok: false };
+	for (const char of model) {
+		const code = char.codePointAt(0) ?? 0;
+		if (code < 0x20 || code === 0x7f) return { ok: false };
+	}
+	return { ok: true, model };
+}
+
 async function handleSpawn(ctx: PluginRequestContext): Promise<Response> {
 	if (ctx.auth.kind !== 'human') return json({ error: 'humans_only' }, 403);
 	if (ctx.roomArchived) return json({ error: 'room_archived' }, 409);
 	if (spawning) return json({ error: 'agent_spawn_in_progress' }, 409);
+	const parsedModel = parseSpawnModel(ctx.body.model);
+	if (!parsedModel.ok) return json({ error: 'invalid_model' }, 400);
+	const model = parsedModel.model;
 
 	spawning = true;
 	let workspacePath: string | null = null;
@@ -233,7 +265,7 @@ async function handleSpawn(ctx: PluginRequestContext): Promise<Response> {
 		herdrTabId = tab.tabId;
 		herdrPaneId = tab.paneId;
 
-		const started = await startHerdrAgent(username, tab.paneId);
+		const started = await startHerdrAgent(username, tab.paneId, model);
 		if (!started) throw new Error('herdr agent start failed');
 
 		const spawnedAt = new Date().toISOString();
@@ -244,6 +276,7 @@ async function handleSpawn(ctx: PluginRequestContext): Promise<Response> {
 			herdrTabId: tab.tabId,
 			herdrPaneId: tab.paneId,
 			workspacePath,
+			model,
 			spawnedAt,
 			spawnedBy: ctx.auth.participantId
 		});
@@ -352,6 +385,7 @@ function migrate(db: DatabaseSync): void {
 			herdr_tab_id TEXT NOT NULL,
 			herdr_pane_id TEXT NOT NULL,
 			workspace_path TEXT NOT NULL,
+			model TEXT,
 			spawned_at TEXT NOT NULL,
 			terminated_at TEXT,
 			closed_at TEXT,
@@ -366,6 +400,9 @@ function migrate(db: DatabaseSync): void {
 	}
 	if (!columns.some((column) => column.name === 'closed_at')) {
 		db.exec('ALTER TABLE spawned_agents ADD COLUMN closed_at TEXT');
+	}
+	if (!columns.some((column) => column.name === 'model')) {
+		db.exec('ALTER TABLE spawned_agents ADD COLUMN model TEXT');
 	}
 }
 
