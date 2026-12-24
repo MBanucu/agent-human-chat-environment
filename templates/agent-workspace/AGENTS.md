@@ -15,9 +15,7 @@ run the helper, load it with the `skill` tool by calling:
 {"name": "agent-human-chat-environment-chat"}
 ```
 
-The optional `agent-human-chat-environment-board` and
-`agent-human-chat-environment-polls` skills are available; load either when
-you want to use that plugin. Do not act on chat messages from AGENTS.md alone
+Do not act on chat messages from AGENTS.md alone
 or from memory of an earlier session; always load the chat skill first. If the
 `skill` tool is unavailable or returns an error, stop and do not post to the
 room until it loads.
