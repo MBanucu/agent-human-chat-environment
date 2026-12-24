@@ -119,6 +119,7 @@ type AgentEntry = {
 	herdr_tab_id: string | null;
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
+	terminated_at: string | null;
 	spawned_by: SpawnedBy | null;
 	freebuff_session_id: string | null;
 };
@@ -175,6 +176,7 @@ check(
 				(agent.herdr_tab_id === null || typeof agent.herdr_tab_id === 'string') &&
 				(agent.herdr_pane_id === null || typeof agent.herdr_pane_id === 'string') &&
 				(agent.spawned_at === null || typeof agent.spawned_at === 'string') &&
+				(agent.terminated_at === null || typeof agent.terminated_at === 'string') &&
 				(agent.freebuff_session_id === null ||
 					(typeof agent.freebuff_session_id === 'string' &&
 						agent.freebuff_session_id.length > 0)) &&
@@ -321,6 +323,7 @@ check(
 		typeof spawned?.herdr_tab_id === 'string' &&
 		typeof spawned?.herdr_pane_id === 'string' &&
 		typeof spawned?.spawned_at === 'string' &&
+		spawned?.terminated_at === null &&
 		(spawned?.freebuff_session_id === null ||
 			(typeof spawned?.freebuff_session_id === 'string' &&
 				spawned.freebuff_session_id.length > 0)) &&
@@ -328,6 +331,7 @@ check(
 	spawned?.username ?? `status ${spawnRes.status}`
 );
 
+let spawnedToken = '';
 if (spawned) {
 	const username = spawned.username;
 	const workspacePath = spawned.workspace_path ?? '';
@@ -379,6 +383,7 @@ if (spawned) {
 		'agent token file exists with mode 600',
 		tokenModeOk && /^cre_[A-Za-z0-9_-]+$/.test(token)
 	);
+	spawnedToken = token;
 
 	const responseText = JSON.stringify(spawnRes.data);
 	check(
@@ -412,6 +417,7 @@ if (spawned) {
 			listedSpawn?.workspace_path === spawned.workspace_path &&
 			listedSpawn?.herdr_tab_id === spawned.herdr_tab_id &&
 			listedSpawn?.herdr_pane_id === spawned.herdr_pane_id &&
+			listedSpawn?.terminated_at === null &&
 			listedSpawn?.freebuff_session_id === spawned.freebuff_session_id &&
 			listedSpawn?.spawned_by?.username === humanUsername
 	);
@@ -435,6 +441,375 @@ if (spawned) {
 			!logLines.some((line) => line.includes('agent prompt')),
 		herdrLog
 	);
+}
+
+const herdrControlFile =
+	process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_CONTROL ??
+	join(configDir, 'fake-herdr-control.json');
+
+type HerdrControl = {
+	failTabClose?: boolean;
+	failPaneClose?: boolean;
+	hideAgentList?: boolean;
+	delayTabCloseMs?: number;
+};
+
+function setHerdrControl(control: HerdrControl): void {
+	writeFileSync(herdrControlFile, JSON.stringify(control));
+}
+
+function resetHerdrControl(): void {
+	setHerdrControl({});
+}
+
+function herdrLogLines(): string[] {
+	return existsSync(herdrLog) ? readFileSync(herdrLog, 'utf8').split('\n').filter(Boolean) : [];
+}
+
+async function spawnAgentForCheck(label: string): Promise<AgentEntry | null> {
+	const result = await call<SpawnResponse>(humanHeaders, 'POST', `${agentsBase}/spawn`, {});
+	check(
+		`human spawns an agent for ${label}`,
+		result.status === 201 && Boolean(result.data.agent),
+		result.data.agent?.username ?? `status ${result.status}`
+	);
+	return result.data.agent ?? null;
+}
+
+function tokenFileFor(agentUsername: string): string {
+	return join(tokenDir, `${agentUsername}.token`);
+}
+
+if (!spawned || !spawnedToken) {
+	check('terminate checks require a spawned agent token', false);
+} else {
+	const username = spawned.username;
+	const tokenFile = tokenFileFor(username);
+	const workspacePath = spawned.workspace_path ?? '';
+	const beforeLog = herdrLogLines().length;
+
+	const historyPost = await call<{ message?: { id?: number }; error?: string }>(
+		humanHeaders,
+		'POST',
+		`/api/rooms/${room.id}/messages`,
+		{ body: `Message before terminating ${username}` }
+	);
+	check(
+		'human posts a message before terminating the agent',
+		historyPost.status === 201 && typeof historyPost.data.message?.id === 'number'
+	);
+
+	const agentTerminate = await call<ErrorResponse>(
+		agentHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/terminate`,
+		{}
+	);
+	check(
+		'agent bearer token cannot terminate agents',
+		agentTerminate.status === 403 && agentTerminate.data.error === 'humans_only'
+	);
+
+	const unknownTerminate = await call<ErrorResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(`freebuff-missing-${Date.now()}`)}/terminate`,
+		{}
+	);
+	check(
+		'unknown username terminate returns agent_not_found',
+		unknownTerminate.status === 404 && unknownTerminate.data.error === 'agent_not_found'
+	);
+
+	const humanUsernameTerminate = await call<ErrorResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(humanUsername)}/terminate`,
+		{}
+	);
+	check(
+		'non-agent username terminate returns agent_not_found',
+		humanUsernameTerminate.status === 404 &&
+			humanUsernameTerminate.data.error === 'agent_not_found'
+	);
+
+	const nonSpawned = humanAgents.find((agent) => !agent.spawned);
+	if (nonSpawned) {
+		const nonSpawnedTerminate = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(nonSpawned.username)}/terminate`,
+			{}
+		);
+		check(
+			'non-spawned agent terminate returns agent_not_spawned',
+			nonSpawnedTerminate.status === 409 &&
+				nonSpawnedTerminate.data.error === 'agent_not_spawned'
+		);
+	} else {
+		check('non-spawned agent delete check has an existing agent', false);
+	}
+
+	if (archivedRoom) {
+		const archivedTerminate = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`/api/rooms/${archivedRoom.id}/plugins/agents/${encodeURIComponent(username)}/terminate`,
+			{}
+		);
+		check(
+			'archived room rejects terminate',
+			archivedTerminate.status === 409 && archivedTerminate.data.error === 'room_archived'
+		);
+	}
+
+	resetHerdrControl();
+	const terminateRes = await call<SpawnResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/terminate`,
+		{}
+	);
+	const terminated = terminateRes.data.agent;
+	const terminateResponseText = JSON.stringify(terminateRes.data);
+	check(
+		'human terminates a spawned agent and gets the updated DTO',
+		terminateRes.status === 200 &&
+			terminated?.participant_id === spawned.participant_id &&
+			terminated?.username === username &&
+			terminated?.spawned === true &&
+			typeof terminated?.terminated_at === 'string' &&
+			!Number.isNaN(Date.parse(terminated.terminated_at)),
+		terminated?.terminated_at ?? `status ${terminateRes.status}`
+	);
+	check(
+		'terminate response does not expose the token, token path or herdr stderr',
+		!terminateResponseText.includes(spawnedToken) &&
+			!terminateResponseText.includes(tokenFile) &&
+			!terminateResponseText.includes('HERDR_SECRET_STDERR')
+	);
+	check('terminate removes the agent token file', !existsSync(tokenFile));
+	check(
+		'terminate keeps the participant and workspace directory',
+		existsSync(workspacePath)
+	);
+
+	const revokedAuth = await call<RoomsResponse>(
+		{ authorization: `Bearer ${spawnedToken}` },
+		'GET',
+		'/api/rooms'
+	);
+	check('terminated agent token no longer authenticates', revokedAuth.status === 401);
+
+	const messagesAfter = await call<{ messages?: { body?: string }[] }>(
+		humanHeaders,
+		'GET',
+		`/api/rooms/${room.id}/messages`
+	);
+	check(
+		'terminate keeps room message history',
+		Array.isArray(messagesAfter.data.messages) &&
+			messagesAfter.data.messages.some((message) =>
+				message.body?.includes(`Message before terminating ${username}`)
+			)
+	);
+
+	const listedTerminated = await call<AgentsResponse>(humanHeaders, 'GET', agentsBase);
+	const listedTerminatedAgent = listedTerminated.data.agents?.find(
+		(agent) => agent.participant_id === spawned.participant_id
+	);
+	check(
+		'GET lists the terminated agent with terminated_at set',
+		listedTerminated.status === 200 &&
+			listedTerminatedAgent?.spawned === true &&
+			typeof listedTerminatedAgent?.terminated_at === 'string' &&
+			listedTerminatedAgent?.terminated_at === terminated?.terminated_at
+	);
+
+	const logAfterTerminate = herdrLogLines().slice(beforeLog);
+	check(
+		'terminate closes the herdr tab and logs no prompt',
+		logAfterTerminate.some((line) => line === `tab close ${spawned.herdr_tab_id}`) &&
+			!logAfterTerminate.some((line) => line.includes('agent prompt'))
+	);
+
+	const logCountBeforeSecond = herdrLogLines().length;
+	const secondTerminate = await call<SpawnResponse>(
+		humanHeaders,
+		'POST',
+		`${agentsBase}/${encodeURIComponent(username)}/terminate`,
+		{}
+	);
+	check(
+		'second terminate is idempotent and does not touch herdr again',
+		secondTerminate.status === 200 &&
+			secondTerminate.data.agent?.terminated_at === terminated?.terminated_at &&
+			herdrLogLines().length === logCountBeforeSecond
+	);
+
+	resetHerdrControl();
+	const fallbackAgent = await spawnAgentForCheck('herdr pane-close fallback');
+	if (fallbackAgent) {
+		setHerdrControl({ failTabClose: true });
+		const fallbackLogStart = herdrLogLines().length;
+		const fallbackTerminate = await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(fallbackAgent.username)}/terminate`,
+			{}
+		);
+		const fallbackLog = herdrLogLines().slice(fallbackLogStart);
+		check(
+			'terminate falls back to herdr pane close when tab close fails',
+			fallbackTerminate.status === 200 &&
+				typeof fallbackTerminate.data.agent?.terminated_at === 'string' &&
+				fallbackLog.some((line) => line === `tab close ${fallbackAgent.herdr_tab_id}`) &&
+				fallbackLog.some((line) => line === `pane close ${fallbackAgent.herdr_pane_id}`) &&
+				!existsSync(tokenFileFor(fallbackAgent.username))
+		);
+	}
+
+	resetHerdrControl();
+	const failureAgent = await spawnAgentForCheck('herdr close failure');
+	if (failureAgent) {
+		const failureTokenFile = tokenFileFor(failureAgent.username);
+		let failureToken = '';
+		try {
+			failureToken = readFileSync(failureTokenFile, 'utf8').trim();
+		} catch {
+			// Token checked below without printing its contents.
+		}
+		const failureTokenWorksBefore =
+			failureToken.length > 0 &&
+			(await call<RoomsResponse>({ authorization: `Bearer ${failureToken}` }, 'GET', '/api/rooms'))
+				.status === 200;
+		setHerdrControl({ failTabClose: true, failPaneClose: true });
+		const failureLogStart = herdrLogLines().length;
+		const failureTerminate = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(failureAgent.username)}/terminate`,
+			{}
+		);
+		const failureLog = herdrLogLines().slice(failureLogStart);
+		const failureResponseText = JSON.stringify(failureTerminate.data);
+		const failureTokenAuth = failureToken
+			? await call<RoomsResponse>(
+					{ authorization: `Bearer ${failureToken}` },
+					'GET',
+					'/api/rooms'
+				)
+			: null;
+		const failureList = await call<AgentsResponse>(humanHeaders, 'GET', agentsBase);
+		const failureListed = failureList.data.agents?.find(
+			(agent) => agent.participant_id === failureAgent.participant_id
+		);
+		check(
+			'herdr close failure returns 502 and leaves state and token unchanged',
+			failureTerminate.status === 502 &&
+				failureTerminate.data.error === 'herdr_terminate_failed' &&
+				failureLog.some((line) => line === `tab close ${failureAgent.herdr_tab_id}`) &&
+				failureLog.some((line) => line === `pane close ${failureAgent.herdr_pane_id}`) &&
+				failureLog.some((line) => line === 'agent list') &&
+				failureListed?.terminated_at === null &&
+				existsSync(failureTokenFile) &&
+				failureTokenWorksBefore &&
+				failureTokenAuth?.status === 200 &&
+				!failureResponseText.includes(failureToken) &&
+				!failureResponseText.includes('HERDR_SECRET_STDERR')
+		);
+
+		resetHerdrControl();
+		const retryTerminate = await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(failureAgent.username)}/terminate`,
+			{}
+		);
+		check(
+			'failed terminate can be retried after herdr recovers',
+			retryTerminate.status === 200 &&
+				typeof retryTerminate.data.agent?.terminated_at === 'string' &&
+				!existsSync(failureTokenFile)
+		);
+	}
+
+	resetHerdrControl();
+	const absentAgent = await spawnAgentForCheck('herdr agent already absent');
+	if (absentAgent) {
+		setHerdrControl({ failTabClose: true, failPaneClose: true, hideAgentList: true });
+		const absentTerminate = await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(absentAgent.username)}/terminate`,
+			{}
+		);
+		check(
+			'terminate continues when both close commands fail but the agent is absent from herdr',
+			absentTerminate.status === 200 &&
+				typeof absentTerminate.data.agent?.terminated_at === 'string' &&
+				!existsSync(tokenFileFor(absentAgent.username))
+		);
+	}
+
+	resetHerdrControl();
+	const concurrentAgent = await spawnAgentForCheck('concurrent terminate guard');
+	if (concurrentAgent) {
+		setHerdrControl({ delayTabCloseMs: 700 });
+		const firstTerminatePromise = call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(concurrentAgent.username)}/terminate`,
+			{}
+		);
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		const concurrentTerminate = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(concurrentAgent.username)}/terminate`,
+			{}
+		);
+		const firstTerminate = await firstTerminatePromise;
+		check(
+			'concurrent terminate returns agent_terminate_in_progress while the first runs',
+			concurrentTerminate.status === 409 &&
+				concurrentTerminate.data.error === 'agent_terminate_in_progress' &&
+				firstTerminate.status === 200 &&
+				typeof firstTerminate.data.agent?.terminated_at === 'string',
+			`concurrent ${concurrentTerminate.status}, first ${firstTerminate.status}`
+		);
+		resetHerdrControl();
+		const afterGuardTerminate = await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(concurrentAgent.username)}/terminate`,
+			{}
+		);
+		check(
+			'terminate guard is cleared after the first call finishes',
+			afterGuardTerminate.status === 200 &&
+				afterGuardTerminate.data.agent?.terminated_at === firstTerminate.data.agent?.terminated_at
+		);
+	}
+
+	resetHerdrControl();
+	const expectedAfterTerminate = expectedNextUsername();
+	const nextSpawn = await call<SpawnResponse>(humanHeaders, 'POST', `${agentsBase}/spawn`, {});
+	check(
+		'subsequent spawn chooses the next name after terminated agents',
+		nextSpawn.status === 201 && nextSpawn.data.agent?.username === expectedAfterTerminate,
+		nextSpawn.data.agent?.username ?? `status ${nextSpawn.status}`
+	);
+	if (nextSpawn.data.agent) {
+		resetHerdrControl();
+		await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(nextSpawn.data.agent.username)}/terminate`,
+			{}
+		);
+	}
+	resetHerdrControl();
 }
 
 if (failed) {

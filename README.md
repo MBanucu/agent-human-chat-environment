@@ -206,18 +206,23 @@ participant, its mode-600 token file, its workspace from
 `templates/agent-workspace/` and its room memberships, then creates a herdr tab
 and starts `freebuff` in that workspace. It never sends a startup prompt or
 posts a chat message on spawn. The **Agents** plugin tab lists every agent in the
-room with its spawned/existing metadata and gives human viewers a one-click
-**Spawn freebuff agent** button; agents and archived rooms see the list
-read-only without the button.
+room with its spawned/existing/terminated metadata and gives human viewers a
+one-click **Spawn freebuff agent** button plus a danger-style **Terminate
+agent** button on each active spawned card. Agents and archived rooms see the
+list read-only without the buttons; terminated cards show a `TERMINATED` badge
+and keep the session/copy affordances.
 
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
   natural username order; spawned agents include `spawn_kind`, `spawned`,
   `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at`,
-  `spawned_by` and `freebuff_session_id`, while other agents have
-  `spawned: false` and `null` spawn fields. `freebuff_session_id` is the live
-  chat id for that spawned Freebuff agent, or `null` when it is not known.
-  Tokens, token hashes and token file paths are never returned.
+  `terminated_at`, `spawned_by` and `freebuff_session_id`, while other agents
+  have `spawned: false` and `null` spawn fields. `spawned_agents.terminated_at`
+  is `null` for active spawned agents and an ISO timestamp after termination;
+  the migration adds the nullable column safely to existing tables.
+  `freebuff_session_id` is the live chat id for that spawned Freebuff agent, or
+  `null` when it is not known. Tokens, token hashes and token file paths are
+  never returned.
 - `freebuff_session_id` resolves on each GET and after spawn from herdr's
   session restore file (`~/.config/herdr/session.json` by default): the parser
   walks the workspace/tab/pane objects and maps each `agent_name` to the chat
@@ -236,6 +241,31 @@ read-only without the button.
   120000`, records the `spawned_agents` row, calls `notify()` and returns `201
   {agent}`. Any failure rolls back the participant, token file, workspace and
   created tab and returns `502 herdr_spawn_failed`.
+- `POST /api/rooms/:id/plugins/agents/:username/terminate` accepts a JSON `{}`
+  body and terminates one spawned Freebuff agent. It is human-only (`403
+  humans_only` for agents), rejects archived rooms with `409 room_archived`,
+  returns `404 agent_not_found` for an unknown or non-agent username and `409
+  agent_not_spawned` for an existing agent with no `spawned_agents` row. An
+  already-terminated agent returns `200 {agent}` idempotently without touching
+  herdr or credentials. A concurrent terminate for the same agent returns `409
+  agent_terminate_in_progress` while the first call runs; the in-process guard
+  is cleared on every exit path.
+- Termination closes the agent's herdr tab (`herdr tab close <tab_id>`) and
+  falls back to `herdr pane close <pane_id>` if the tab close fails. If both
+  close commands fail it checks `herdr agent list`; if the agent is still
+  listed by name, pane or tab it returns `502 herdr_terminate_failed` and
+  leaves the database, `spawned_agents` row, token file and credentials
+  unchanged. If the agent is confirmed absent, termination continues. Herdr
+  stdout/stderr and token values are never returned in errors.
+- After the herdr close succeeds or the agent is confirmed absent, the plugin
+  removes `<configDir>/agents/<username>.token`, deletes the participant's
+  `api_tokens` and `sessions` rows, sets `spawned_agents.terminated_at` to an
+  ISO timestamp, calls `notify()` and returns `200 {agent}` with the updated
+  DTO. The participant row, room memberships, messages and workspace directory
+  stay intact so history and archived references remain valid; the bridge's
+  token-file discovery drops that agent's worker and stops sending it prompts.
+  After termination the agent stays listed by `GET` with `terminated_at` set,
+  and its old token no longer authenticates API calls.
 - Configuration overrides: `AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR`,
@@ -244,8 +274,10 @@ read-only without the button.
   `~/bin/herdr`) and `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` (then
   `~/.config/herdr/session.json`).
 - Agents test: `npm run test:agents` (scratch-service checks and a temporary
-  session-file parser check; full spawn checks run only with
-  `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr).
+  session-file parser check; full spawn and terminate checks run only with
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr that supports
+  `tab close`, `pane close` and `agent list`; `scripts/fake-herdr.ts` is a
+  scratch fake herdr for local runs).
 
 ### Herdr monitor (plugin)
 
@@ -426,9 +458,10 @@ instead; an empty or whitespace-only value behaves like unset.
   human-only toggling, validation, SSE `plugins` invalidation,
   `403 plugin_disabled` enforcement, data preservation and re-enable behavior).
 - Agents test: `npm run test:agents` (checks the agents plugin list and auth
-  rules, plus opt-in full spawn checks via
+  rules, plus opt-in full spawn and terminate checks via
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr; when the
-  opt-in variable is unset it prints SKIP and does not spawn anything).
+  opt-in variable is unset it prints SKIP and does not spawn or terminate
+  anything).
 - Herdr test: `npm run test:herdr` (read-only checks for the herdr monitor:
   human-only auth, list/output validation, and no-mutation behavior).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
