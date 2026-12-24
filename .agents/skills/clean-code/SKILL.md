@@ -18,6 +18,7 @@ Cite these IDs in reviews and plans. A violation names the ID and the evidence.
 | ID | Rule |
 | --- | --- |
 | `CC-SCOPE` | Keep the diff scoped to the task; no drive-by refactors. |
+| `CC-BOYSCOUT` | Leave code you touch cleaner than you found it, without expanding the task. |
 | `CC-BOUNDARY` | Stay inside the current worktree and safe, allowed surfaces. |
 | `CC-SMALL` | Keep functions and files small and focused; flat guard clauses. |
 | `CC-NAME` | Names say what a thing is or does; match repo terminology. |
@@ -68,6 +69,13 @@ Cite these IDs in reviews and plans. A violation names the ID and the evidence.
 12. **Do not touch boundaries** (`CC-BOUNDARY`). Work only in the current
     branch/worktree. Never touch live chat services, the live DB, herdr, or
     credential/token files. Never commit spec, scratch or secret files.
+13. **Bounded Boy Scout rule** (`CC-BOYSCOUT`, `CC-SCOPE`). While editing a file
+    or function because the task requires it, make small local improvements:
+    remove dead code and unused imports, simplify guard clauses and nesting,
+    clarify unclear local names, and delete stale narration. Do not touch
+    unrelated files, reformat whole files, change public contracts or behavior
+    outside the task, or bundle a larger refactor; note larger cleanup as a
+    follow-up instead.
 
 ## Workflow
 
@@ -93,4 +101,6 @@ Cite these IDs in reviews and plans. A violation names the ID and the evidence.
 - Transactions or multi-step writes that leave partial state on failure.
 - Copying core logic or tables into a plugin, or importing plugin code from core.
 - Tests against the live service or live database.
+- Using Boy Scout as cover for unrelated rewrites or scope creep, or leaving
+  obvious local mess in code you are already changing.
 - Editing files outside the issue scope, or committing scratch/spec/secret files.
