@@ -118,6 +118,14 @@ current chat.
   message in a cleared room gets id 1. The SSE `clear` event carries `id: 0`
   and the bridge resets its cursor, so reconnects and agents pick up the new
   numbering instead of skipping low ids.
+- When the bridge detects a changed `cleared_at` marker for a room (including a
+  clear that happened while the bridge was stopped), it also sends one round of
+  `herdr agent prompt <name> /new` (no `--wait`, bounded timeout) to every agent
+  in the active roster, so each freebuff pane drops its old conversation
+  context. The baseline marker does not trigger `/new`, the prompt is sent once
+  per detected clear, and a failure or timeout for one agent is logged without
+  token contents while the other agents still get `/new` and the bridge keeps
+  running.
 
 ### Plugins
 
@@ -502,7 +510,8 @@ instead; an empty or whitespace-only value behaves like unset.
   `idle` by herdr while the agent is answering.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
-  resets that room's cursor to 0, and state from before markers were persisted
+  resets that room's cursor to 0 and sends `herdr agent prompt <name> /new`
+  to every active roster agent, and state from before markers were persisted
   is checked against the latest message id so a cleared room is not skipped);
   logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
@@ -537,10 +546,15 @@ instead; an empty or whitespace-only value behaves like unset.
   anything).
 - Herdr test: `npm run test:herdr` (read-only checks for the herdr monitor:
   human-only auth, list/output validation, and no-mutation behavior).
+- Bridge clear `/new` check: `npm run test:bridge-clear` (deterministic check
+  that runs `scripts/chat-bridge.ts` against a temporary local HTTP stub and
+  `scripts/fake-herdr.ts`; verifies no `/new` during the baseline, one
+  `agent prompt <name> /new` per active roster agent on a changed `cleared_at`,
+  and that one failed prompt does not stop the other agents or the bridge).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
-  herdr + lock queue; writes test messages/rooms to the target database, so
-  point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance for a clean
-  run).
+  herdr + bridge-clear + lock queue; writes test messages/rooms to the target
+  database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance
+  for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.

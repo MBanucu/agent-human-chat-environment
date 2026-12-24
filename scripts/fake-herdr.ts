@@ -18,6 +18,7 @@ type FakeControl = {
 	failPaneClose?: boolean;
 	hideAgentList?: boolean;
 	delayTabCloseMs?: number;
+	failPromptAgents?: string[];
 };
 
 const configDir =
@@ -175,6 +176,16 @@ async function main(): Promise<void> {
 		}
 		state.agents = state.agents.filter((agent) => agent.paneId !== paneId);
 		saveState(state);
+		process.stdout.write(JSON.stringify({ ok: true }));
+		return;
+	}
+
+	if (args[0] === 'agent' && args[1] === 'prompt') {
+		const name = args[2] ?? '';
+		if (control.failPromptAgents?.includes(name)) {
+			process.stderr.write('HERDR_SECRET_STDERR');
+			process.exit(1);
+		}
 		process.stdout.write(JSON.stringify({ ok: true }));
 		return;
 	}
