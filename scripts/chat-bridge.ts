@@ -319,6 +319,14 @@ async function worker(name: string): Promise<void> {
 				PROMPT_TIMEOUT_MS + 30000
 			);
 			if (!result.ok) {
+				const output = `${result.stderr}\n${result.stdout}`;
+				if (output.includes('agent_prompt_stalled')) {
+					log(
+						`prompt accepted for ${name}; herdr reported agent_prompt_stalled (treated as delivered)`
+					);
+					await sleep(500);
+					continue;
+				}
 				log(`prompt failed for ${name}: ${result.error ?? ''} ${result.stderr.slice(0, 300)}`);
 				queue.unshift(...batch);
 				await sleep(5000);
