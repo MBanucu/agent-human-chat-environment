@@ -400,6 +400,7 @@ if (spawned) {
 		'AGENTS.md',
 		'.agents/skills/agent-human-chat-environment-board/SKILL.md',
 		'.agents/skills/agent-human-chat-environment-chat/SKILL.md',
+		'.agents/skills/agent-human-chat-environment-memory/SKILL.md',
 		'.agents/skills/agent-human-chat-environment-polls/SKILL.md'
 	].sort();
 	const contentsMatch = requiredFiles.every((file) => {
@@ -420,11 +421,20 @@ if (spawned) {
 				'utf8'
 			)
 		: '';
+	const memorySkill = existsSync(
+		join(workspacePath, '.agents/skills/agent-human-chat-environment-memory/SKILL.md')
+	)
+		? readFileSync(
+				join(workspacePath, '.agents/skills/agent-human-chat-environment-memory/SKILL.md'),
+				'utf8'
+			)
+		: '';
 	check(
 		'workspace contains only rendered template files with no placeholders',
 		workspaceFiles.join(',') === requiredFiles.join(',') &&
 			contentsMatch &&
 			chatSkill.includes(`${repoDir}/scripts/agent-chat.ts`) &&
+			memorySkill.includes(`${repoDir}/scripts/memory.ts`) &&
 			(statSync(workspacePath).mode & 0o777) === 0o700
 	);
 
