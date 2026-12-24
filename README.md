@@ -516,8 +516,10 @@ instead; an empty or whitespace-only value behaves like unset.
   replies therefore work even when the agent stops calling the chat CLI. Set
   `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
   `CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS` for the transcript wait (defaults to
-  `CHAT_BRIDGE_PROMPT_TIMEOUT_MS`) and `CHAT_BRIDGE_SESSION_POLL_MS` for the
-  transcript poll interval. The
+  `CHAT_BRIDGE_PROMPT_TIMEOUT_MS`),
+  `CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS` for how long a completed transcript
+  entry without final text is re-polled before it is skipped (default 3000)
+  and `CHAT_BRIDGE_SESSION_POLL_MS` for the transcript poll interval. The
   bridge authenticates its own room polling with the first discovered agent's
   token, re-reading that token from the agent roster on every poll cycle and
   retrying once with a newly read token if a poll gets `401`, so closing or

@@ -238,6 +238,7 @@ const bridgeEnv: NodeJS.ProcessEnv = {
 	CHAT_BRIDGE_POLL_MS: '100',
 	CHAT_BRIDGE_SESSION_POLL_MS: '100',
 	CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS: '5000',
+	CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS: '1500',
 	CHAT_BRIDGE_RESET_TIMEOUT_MS: '2000',
 	FREEBUFF_PROJECTS_DIR: projectsDir,
 	HERDR_BIN: herdrBin,
@@ -356,6 +357,35 @@ try {
 	check(
 		'bridge skips auto-post when the final answer ends with the no-reply marker',
 		noReply && autoPostMessages === 1,
+		`auto posts=${autoPostMessages}`
+	);
+
+	addMessage('michael', 'Fourth question');
+	const fourthPrompted = await waitFor(() => promptLines().length >= 4, 5000, 'fourth prompt');
+	check('bridge prompts again for the fourth message', fourthPrompted);
+	writeAssistantMessage('ai-new-4', [
+		{ type: 'text', textType: 'reasoning', content: 'still working' }
+	]);
+	await sleep(400);
+	const inProgress = chatMessages.find(
+		(entry): entry is { id: string; blocks: unknown[] } =>
+			typeof entry === 'object' &&
+			entry !== null &&
+			'id' in entry &&
+			entry.id === 'ai-new-4' &&
+			'blocks' in entry &&
+			Array.isArray(entry.blocks)
+	);
+	inProgress?.blocks.push({ type: 'text', textType: 'text', content: 'Late final answer' });
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+	const latePosted = await waitFor(
+		() => autoPostMessages === 2 && messages.some((message) => message.body === 'Late final answer'),
+		5000,
+		'late final text in transcript'
+	);
+	check(
+		'bridge waits for a final text block that appears after an empty completion',
+		latePosted,
 		`auto posts=${autoPostMessages}`
 	);
 
