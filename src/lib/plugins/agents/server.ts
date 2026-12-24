@@ -22,12 +22,14 @@ import {
 	resolveWorkspaceRoot
 } from '../../server/agent-provisioning';
 import {
+	closeExistingAgent,
 	closeSpawnedAgent,
 	getAgentEntry,
 	getSpawnedAgentTarget,
 	insertSpawnedAgent,
 	listAgents,
 	terminateSpawnedAgent,
+	type AgentEntryDto,
 	type SpawnedAgentTarget
 } from './model';
 
@@ -297,26 +299,52 @@ async function handleTerminate(ctx: PluginRequestContext, username: string): Pro
 	}
 }
 
+function agentTokenFile(username: string): string {
+	return join(agentsTokenDir(resolveConfigDir()), `${username}.token`);
+}
+
+// Existing agents have no spawn record; they are closable only while a token file marks them as provisioned.
+function withExistingClosable(agent: AgentEntryDto): AgentEntryDto {
+	if (agent.spawned || agent.closed_at !== null) return agent;
+	return { ...agent, closable: existsSync(agentTokenFile(agent.username)) };
+}
+
 async function handleClose(ctx: PluginRequestContext, username: string): Promise<Response> {
 	if (ctx.auth.kind !== 'human') return json({ error: 'humans_only' }, 403);
 	if (ctx.roomArchived) return json({ error: 'room_archived' }, 409);
 
 	const target = getSpawnedAgentTarget(ctx.db, username);
 	if (!target) return json({ error: 'agent_not_found' }, 404);
-	if (!target.spawned) return json({ error: 'agent_not_spawned' }, 409);
-	if (!target.terminatedAt) return json({ error: 'agent_not_terminated' }, 409);
 
-	if (!target.closedAt) {
-		closeSpawnedAgent(ctx.db, target.participantId, new Date().toISOString());
-		ctx.notify();
+	if (target.spawned) {
+		if (!target.terminatedAt) return json({ error: 'agent_not_terminated' }, 409);
+		if (!target.closedAt) {
+			closeSpawnedAgent(ctx.db, target.participantId, new Date().toISOString());
+			ctx.notify();
+		}
+	} else if (!target.closedAt) {
+		const tokenFile = agentTokenFile(target.username);
+		if (!existsSync(tokenFile)) return json({ error: 'agent_not_closable' }, 409);
+		try {
+			closeExistingAgent(ctx.db, target.participantId, new Date().toISOString());
+			removeTokenFile(tokenFile);
+			ctx.notify();
+		} catch {
+			return json({ error: 'agent_close_failed' }, 500);
+		}
 	}
+
 	const agent = getAgentEntry(ctx.db, target.participantId, readFreebuffSessionIds());
 	if (!agent) return json({ error: 'agent_not_found' }, 404);
-	return json({ agent });
+	return json({ agent: withExistingClosable(agent) });
 }
 
 function migrate(db: DatabaseSync): void {
 	db.exec(`
+		CREATE TABLE IF NOT EXISTS closed_agents (
+			participant_id TEXT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE,
+			closed_at TEXT NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS spawned_agents (
 			participant_id TEXT PRIMARY KEY REFERENCES participants(id) ON DELETE CASCADE,
 			username TEXT NOT NULL UNIQUE,
@@ -349,7 +377,8 @@ const agentsPlugin: ChatPlugin = {
 	migrate,
 	handle(ctx) {
 		if (ctx.method === 'GET' && ctx.path.length === 0) {
-			return json(listAgents(ctx.db, ctx.roomId, readFreebuffSessionIds()));
+			const listed = listAgents(ctx.db, ctx.roomId, readFreebuffSessionIds());
+			return json({ ...listed, agents: listed.agents.map(withExistingClosable) });
 		}
 		if (ctx.method === 'POST' && ctx.path.length === 1 && ctx.path[0] === 'spawn') {
 			return handleSpawn(ctx);

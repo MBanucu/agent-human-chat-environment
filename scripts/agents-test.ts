@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Automated agents-plugin test for agent-human-chat-environment. Run against a scratch service.
 // Full spawn checks require AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1 and a fake herdr.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +122,7 @@ type AgentEntry = {
 	spawned_at: string | null;
 	terminated_at: string | null;
 	closed_at: string | null;
+	closable: boolean;
 	spawned_by: SpawnedBy | null;
 	freebuff_session_id: string | null;
 };
@@ -179,6 +181,7 @@ check(
 				(agent.spawned_at === null || typeof agent.spawned_at === 'string') &&
 				(agent.terminated_at === null || typeof agent.terminated_at === 'string') &&
 				(agent.closed_at === null || typeof agent.closed_at === 'string') &&
+				typeof agent.closable === 'boolean' &&
 				(agent.freebuff_session_id === null ||
 					(typeof agent.freebuff_session_id === 'string' &&
 						agent.freebuff_session_id.length > 0)) &&
@@ -693,6 +696,10 @@ if (!spawned || !spawnedToken) {
 	);
 
 	if (nonSpawned) {
+		check(
+			'existing agent without a token file is not closable',
+			nonSpawned.closable === false
+		);
 		const nonSpawnedClose = await call<ErrorResponse>(
 			humanHeaders,
 			'POST',
@@ -700,8 +707,117 @@ if (!spawned || !spawnedToken) {
 			{}
 		);
 		check(
-			'non-spawned agent close returns agent_not_spawned',
-			nonSpawnedClose.status === 409 && nonSpawnedClose.data.error === 'agent_not_spawned'
+			'non-spawned agent close without token file returns agent_not_closable',
+			nonSpawnedClose.status === 409 && nonSpawnedClose.data.error === 'agent_not_closable'
+		);
+	}
+
+	const existingName = `manual-${Date.now()}`;
+	let existingToken = '';
+	try {
+		execFileSync(
+			process.execPath,
+			[join(repoDir, 'scripts', 'provision-agents.ts'), existingName],
+			{
+				cwd: repoDir,
+				env: {
+					...process.env,
+					DATABASE_PATH: env.DATABASE_PATH ?? process.env.DATABASE_PATH ?? '',
+					AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR: configDir
+				},
+				encoding: 'utf8'
+			}
+		);
+		const existingTokenFile = join(tokenDir, `${existingName}.token`);
+		if (existsSync(existingTokenFile)) {
+			existingToken = readFileSync(existingTokenFile, 'utf8').trim();
+		}
+	} catch {
+		// Checked below.
+	}
+	check('test provisions an existing agent with a token file', Boolean(existingToken));
+	if (existingToken) {
+		const listedExisting = await call<AgentsResponse>(humanHeaders, 'GET', agentsBase);
+		const existingEntry = listedExisting.data.agents?.find(
+			(agent) => agent.username === existingName
+		);
+		check(
+			'existing agent with token file is listed as closable',
+			listedExisting.status === 200 &&
+				existingEntry?.spawned === false &&
+				existingEntry?.closable === true,
+			existingEntry ? `closable=${existingEntry.closable}` : 'missing'
+		);
+
+		const existingAuth = await call<RoomsResponse>(
+			{ authorization: `Bearer ${existingToken}` },
+			'GET',
+			'/api/rooms'
+		);
+		check('existing agent token authenticates before close', existingAuth.status === 200);
+
+		const existingTerminate = await call<ErrorResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(existingName)}/terminate`,
+			{}
+		);
+		check(
+			'existing agent terminate still returns agent_not_spawned',
+			existingTerminate.status === 409 &&
+				existingTerminate.data.error === 'agent_not_spawned'
+		);
+
+		const existingLogStart = herdrLogLines().length;
+		const existingClose = await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(existingName)}/close`,
+			{}
+		);
+		const existingClosed = existingClose.data.agent;
+		check(
+			'human closes an existing agent with a token file',
+			existingClose.status === 200 &&
+				existingClosed?.participant_id === existingEntry?.participant_id &&
+				existingClosed?.spawned === false &&
+				typeof existingClosed?.closed_at === 'string' &&
+				!Number.isNaN(Date.parse(existingClosed.closed_at)) &&
+				existingClosed?.closable === false,
+			existingClosed?.closed_at ?? `status ${existingClose.status}`
+		);
+		check(
+			'existing agent close removes the token file and runs no herdr commands',
+			!existsSync(join(tokenDir, `${existingName}.token`)) &&
+				herdrLogLines().length === existingLogStart
+		);
+
+		const existingRevoked = await call<RoomsResponse>(
+			{ authorization: `Bearer ${existingToken}` },
+			'GET',
+			'/api/rooms'
+		);
+		check('closed existing agent token no longer authenticates', existingRevoked.status === 401);
+
+		const listedAfterExistingClose = await call<AgentsResponse>(humanHeaders, 'GET', agentsBase);
+		check(
+			'GET omits closed existing agents',
+			listedAfterExistingClose.status === 200 &&
+				!(listedAfterExistingClose.data.agents ?? []).some(
+					(agent) => agent.username === existingName
+				)
+		);
+
+		const secondExistingClose = await call<SpawnResponse>(
+			humanHeaders,
+			'POST',
+			`${agentsBase}/${encodeURIComponent(existingName)}/close`,
+			{}
+		);
+		check(
+			'second close of an existing agent is idempotent and keeps the first closed_at',
+			secondExistingClose.status === 200 &&
+				secondExistingClose.data.agent?.closed_at === existingClosed?.closed_at
 		);
 	}
 
