@@ -32,6 +32,7 @@ import {
 	type AgentEntryDto,
 	type SpawnedAgentTarget
 } from './model';
+import { listFreebuffModels } from './freebuff-models';
 
 const execFileAsync = promisify(execFile);
 const MAX_BUFFER = 2 * 1024 * 1024;
@@ -416,6 +417,9 @@ const agentsPlugin: ChatPlugin = {
 		if (ctx.method === 'GET' && ctx.path.length === 0) {
 			const listed = listAgents(ctx.db, ctx.roomId, readFreebuffSessionIds());
 			return json({ ...listed, agents: listed.agents.map(withExistingClosable) });
+		}
+		if (ctx.method === 'GET' && ctx.path.length === 1 && ctx.path[0] === 'models') {
+			return listFreebuffModels().then((models) => json(models));
 		}
 		if (ctx.method === 'POST' && ctx.path.length === 1 && ctx.path[0] === 'spawn') {
 			return handleSpawn(ctx);

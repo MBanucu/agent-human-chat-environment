@@ -211,6 +211,15 @@ optional model field, a one-click **Spawn freebuff agent** button plus a
 danger-style **Terminate agent** button on each active spawned card. When a
 model is entered, spawning passes it to freebuff as `--model <value>` after a
 `--` separator; leaving the field empty starts freebuff with its default model.
+The model field is a dropdown populated from
+`GET /api/rooms/:id/plugins/agents/models`: it groups all freebuff catalog
+models by section (Premium, Powerful, Standard), disables rows the account
+cannot pick (`available: false`, shown with their `locked_label` such as
+`Paid plan`) and defaults to the empty `Default model` option. The list comes
+from freebuff's model catalog endpoint using the local freebuff CLI token
+(`~/.config/manicode/credentials.json`, read only server-side and never
+returned); if that fetch fails it falls back to a bundled snapshot of the
+catalog.
 Agents and archived rooms see the
 list read-only without the buttons; terminated cards show a `TERMINATED` badge,
 keep the session/copy affordances and offer a **Close agent** button that
@@ -248,6 +257,16 @@ provisioned token file (`<configDir>/agents/<username>.token`) also get a
   `freebuff --continue <chatId> --cwd <workspace>` (or just the id when the
   workspace is absent), appending `--model <value>` (shell-quoted) when the
   agent was spawned with a model.
+- `GET /api/rooms/:id/plugins/agents/models` is allowed for any room member and
+  returns `{groups, source}` where `source` is `catalog` for a live or cached
+  freebuff catalog fetch and `fallback` for the bundled snapshot. Each group is
+  `{id, label, models}` and each model is `{key, name, available, locked_label}`;
+  `key` is freebuff's catalog key (`m-...`), `name` is its `displayName` (the
+  value posted as `model`), `available` is true only for rows whose catalog
+  `access` is `open` and `locked_label` is the catalog's `lockedLabel` (e.g.
+  `Paid plan`) for locked rows. Rows whose `opensAt` is still in the future are
+  omitted, groups and rows follow the catalog's section/placement order, and
+  the response never includes the freebuff token.
 - `POST /api/rooms/:id/plugins/agents/spawn` is human-only (`403 humans_only`
   for agents), returns `409 room_archived` in archived rooms, `400
   invalid_model` for a model value that is not a string, is longer than 120
@@ -307,11 +326,16 @@ provisioned token file (`<configDir>/agents/<username>.token`) also get a
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN` (then `HERDR_BIN`, then
-  `~/bin/herdr`) and `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` (then
-  `~/.config/herdr/session.json`).
+  `~/bin/herdr`), `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` (then
+  `~/.config/herdr/session.json`),
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_FREEBUFF_CATALOG_URL` (then
+  `https://www.codebuff.com/api/v1/freebuff/models`) and
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_FREEBUFF_CREDENTIALS` (then
+  `~/.config/manicode/credentials.json`).
 - Agents test: `npm run test:agents` (scratch-service checks and a temporary
-  session-file parser check; full spawn and terminate checks, including the
-  spawn model option and its validation, run only with
+  session-file parser check; model list checks run against the fallback catalog
+  when the configured credentials file is absent; full spawn and terminate
+  checks, including the spawn model option and its validation, run only with
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr that supports
   `tab close`, `pane close` and `agent list`; `scripts/fake-herdr.ts` is a
   scratch fake herdr for local runs).

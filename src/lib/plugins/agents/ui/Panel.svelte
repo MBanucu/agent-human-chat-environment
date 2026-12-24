@@ -27,6 +27,19 @@
 		freebuff_session_id: string | null;
 	};
 
+	type AgentModelOption = {
+		key: string;
+		name: string;
+		available: boolean;
+		locked_label: string | null;
+	};
+
+	type AgentModelGroup = {
+		id: string;
+		label: string;
+		models: AgentModelOption[];
+	};
+
 	const isHuman = $derived(participant.kind === 'human');
 
 	let agents = $state<AgentEntry[]>([]);
@@ -34,6 +47,10 @@
 	let loadError = $state('');
 	let spawning = $state(false);
 	let spawnModel = $state('');
+	let modelGroups = $state<AgentModelGroup[]>([]);
+	let modelsLoading = $state(true);
+	let modelsError = $state('');
+	let modelsRoomId = $state<string | null>(null);
 	let spawnError = $state('');
 	let spawnNotice = $state('');
 	let terminatingId = $state('');
@@ -50,6 +67,41 @@
 	$effect(() => {
 		void loadAgents(roomId, revision);
 	});
+
+	$effect(() => {
+		if (modelsRoomId !== roomId) {
+			modelsRoomId = roomId;
+			void loadModels(roomId);
+		}
+	});
+
+	async function loadModels(targetRoomId: string): Promise<void> {
+		modelGroups = [];
+		modelsError = '';
+		modelsLoading = true;
+		spawnModel = '';
+		try {
+			const response = await fetch(
+				`/api/rooms/${encodeURIComponent(targetRoomId)}/plugins/agents/models`
+			);
+			if (modelsRoomId !== targetRoomId) return;
+			const data = (await response.json().catch(() => ({}))) as {
+				groups?: AgentModelGroup[];
+				error?: string;
+			};
+			if (!response.ok || !Array.isArray(data.groups)) {
+				modelsError = 'Could not load the model list. Spawning will use the default model.';
+				return;
+			}
+			modelGroups = data.groups;
+		} catch {
+			if (modelsRoomId === targetRoomId) {
+				modelsError = 'Could not load the model list. Spawning will use the default model.';
+			}
+		} finally {
+			if (modelsRoomId === targetRoomId) modelsLoading = false;
+		}
+	}
 
 	async function loadAgents(
 		targetRoomId = roomId,
@@ -94,7 +146,7 @@
 			case 'herdr_spawn_failed':
 				return 'Could not start the agent in herdr. No agent was added.';
 			case 'invalid_model':
-				return 'Enter a model name of at most 120 characters without control characters.';
+				return 'Choose a model from the list.';
 			case 'humans_only':
 				return 'Only human viewers can spawn agents.';
 			default:
@@ -289,15 +341,25 @@
 
 	{#if isHuman}
 		<div class="agents-spawn-row">
-			<input
-				type="text"
+			<select
 				class="agents-spawn-model"
 				aria-label="Model"
-				placeholder="Model (optional, e.g. Solar Pro 4)"
-				maxlength="120"
 				bind:value={spawnModel}
-				disabled={spawning || roomArchived}
-			/>
+				disabled={spawning || roomArchived || modelsLoading}
+			>
+				<option value="">{modelsLoading ? 'Loading models…' : 'Default model'}</option>
+				{#each modelGroups as group (group.id)}
+					<optgroup label={group.label}>
+						{#each group.models as option (option.key)}
+							<option value={option.name} disabled={!option.available}>
+								{option.available
+									? option.name
+									: `${option.name} — ${option.locked_label ?? 'Unavailable'}`}
+							</option>
+						{/each}
+					</optgroup>
+				{/each}
+			</select>
 			<button
 				type="button"
 				class="agents-spawn"
@@ -308,6 +370,9 @@
 			</button>
 			<span class="muted small agents-spawn-hint">Starts a new herdr session.</span>
 		</div>
+		{#if modelsError}
+			<p class="muted small agents-models-error">{modelsError}</p>
+		{/if}
 	{:else}
 		<p class="muted small agents-human-only">Spawning is available to human viewers only.</p>
 	{/if}
@@ -631,13 +696,18 @@
 
 	.agents-spawn-model {
 		font-size: 0.66rem;
+		font-family: inherit;
 		padding: 0.24rem 0.45rem;
 		border-radius: 8px;
 		border: 1px solid var(--border);
 		background: transparent;
 		color: inherit;
 		min-width: 11rem;
-		max-width: 15rem;
+		max-width: 17rem;
+	}
+
+	.agents-models-error {
+		margin: 0.25rem 0 0;
 	}
 
 	.agents-spawn-model:disabled {
