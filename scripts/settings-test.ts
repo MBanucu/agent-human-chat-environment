@@ -75,7 +75,7 @@ async function setEnabled(id: string, enabled: boolean): Promise<CallResult<Plug
 }
 
 // Start from a known baseline so the test is rerunnable and restores a scratch DB.
-for (const id of ['board', 'polls']) {
+for (const id of ['board', 'polls', 'herdr']) {
 	const baseline = await setEnabled(id, true);
 	if (baseline.status !== 200) {
 		throw new Error(`could not enable ${id} for settings test: ${baseline.data.error ?? baseline.status}`);
@@ -87,7 +87,7 @@ const manifest = manifestRes.data.plugins ?? [];
 check(
 	'plugin manifest exposes enable state for every installed plugin',
 	manifestRes.status === 200 &&
-		manifest.map((plugin) => plugin.id).join(',') === 'board,polls' &&
+		manifest.map((plugin) => plugin.id).join(',') === 'board,polls,herdr' &&
 		manifest.every((plugin) => typeof plugin.enabled === 'boolean' && plugin.enabled === true)
 );
 
@@ -255,11 +255,16 @@ check('core chat keeps working when a plugin is disabled', chatStillWorks.status
 
 const disablePolls = await setEnabled('polls', false);
 const disabledManifest = await call<PluginListResponse>({}, 'GET', '/api/plugins');
+const disabledBoardAfterPolls = disabledManifest.data.plugins?.find((plugin) => plugin.id === 'board');
+const disabledPollsAfterPolls = disabledManifest.data.plugins?.find((plugin) => plugin.id === 'polls');
+const enabledHerdrAfterPolls = disabledManifest.data.plugins?.find((plugin) => plugin.id === 'herdr');
 check(
-	'human disables polls and both plugins report disabled',
+	'human disables polls and board/polls report disabled while herdr stays enabled',
 	disablePolls.status === 200 &&
 		disablePolls.data.plugin?.enabled === false &&
-		Boolean(disabledManifest.data.plugins?.every((plugin) => plugin.enabled === false))
+		disabledBoardAfterPolls?.enabled === false &&
+		disabledPollsAfterPolls?.enabled === false &&
+		enabledHerdrAfterPolls?.enabled === true
 );
 const blockedPolls = await call<ErrorResponse>(agentHeaders, 'GET', pollBase);
 check(
