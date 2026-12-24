@@ -14,6 +14,7 @@
 		username: string;
 		display_name: string;
 		spawn_kind: string | null;
+		model: string | null;
 		spawned: boolean;
 		workspace_path: string | null;
 		herdr_tab_id: string | null;
@@ -32,6 +33,7 @@
 	let loaded = $state(false);
 	let loadError = $state('');
 	let spawning = $state(false);
+	let spawnModel = $state('');
 	let spawnError = $state('');
 	let spawnNotice = $state('');
 	let terminatingId = $state('');
@@ -91,6 +93,8 @@
 				return 'This room is archived, so it cannot spawn an agent.';
 			case 'herdr_spawn_failed':
 				return 'Could not start the agent in herdr. No agent was added.';
+			case 'invalid_model':
+				return 'Enter a model name of at most 120 characters without control characters.';
 			case 'humans_only':
 				return 'Only human viewers can spawn agents.';
 			default:
@@ -103,13 +107,14 @@
 		spawning = true;
 		spawnError = '';
 		spawnNotice = '';
+		const model = spawnModel.trim();
 		try {
 			const response = await fetch(
 				`/api/rooms/${encodeURIComponent(roomId)}/plugins/agents/spawn`,
 				{
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: '{}'
+					body: JSON.stringify(model ? { model } : {})
 				}
 			);
 			const data = (await response.json().catch(() => ({}))) as {
@@ -121,7 +126,8 @@
 				return;
 			}
 			const name = data.agent?.display_name || data.agent?.username || 'new agent';
-			spawnNotice = `Started ${name}. It appears below in the Herdr tab.`;
+			const modelSuffix = data.agent?.model ? ` on ${data.agent.model}` : '';
+			spawnNotice = `Started ${name}${modelSuffix}. It appears below in the Herdr tab.`;
 			await loadAgents();
 		} catch {
 			spawnError = spawnErrorMessage(undefined);
@@ -234,11 +240,17 @@
 		}
 	}
 
+	function shellQuote(value: string): string {
+		if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
+		return `'${value.replace(/'/g, `'\\''`)}'`;
+	}
+
 	async function copyResume(agent: AgentEntry): Promise<void> {
 		if (!agent.freebuff_session_id) return;
+		const modelArg = agent.model ? ` --model ${shellQuote(agent.model)}` : '';
 		const command = agent.workspace_path
-			? `freebuff --continue ${agent.freebuff_session_id} --cwd ${agent.workspace_path}`
-			: agent.freebuff_session_id;
+			? `freebuff --continue ${agent.freebuff_session_id} --cwd ${agent.workspace_path}${modelArg}`
+			: `${agent.freebuff_session_id}${modelArg}`;
 		try {
 			await navigator.clipboard.writeText(command);
 			copyNotice = { id: agent.participant_id, text: 'Copied' };
@@ -277,6 +289,15 @@
 
 	{#if isHuman}
 		<div class="agents-spawn-row">
+			<input
+				type="text"
+				class="agents-spawn-model"
+				aria-label="Model"
+				placeholder="Model (optional, e.g. Solar Pro 4)"
+				maxlength="120"
+				bind:value={spawnModel}
+				disabled={spawning || roomArchived}
+			/>
 			<button
 				type="button"
 				class="agents-spawn"
@@ -336,6 +357,12 @@
 							<div class="agent-meta-row">
 								<dt>Kind</dt>
 								<dd>{agent.spawn_kind}</dd>
+							</div>
+						{/if}
+						{#if agent.model}
+							<div class="agent-meta-row">
+								<dt>Model</dt>
+								<dd>{agent.model}</dd>
 							</div>
 						{/if}
 						{#if agent.workspace_path}
@@ -600,6 +627,21 @@
 	.agent-terminate:disabled {
 		opacity: 0.55;
 		cursor: default;
+	}
+
+	.agents-spawn-model {
+		font-size: 0.66rem;
+		padding: 0.24rem 0.45rem;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: transparent;
+		color: inherit;
+		min-width: 11rem;
+		max-width: 15rem;
+	}
+
+	.agents-spawn-model:disabled {
+		opacity: 0.55;
 	}
 
 	.agent-close {
