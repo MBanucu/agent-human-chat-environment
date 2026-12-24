@@ -138,7 +138,7 @@ export function readFreebuffTurnResult(
 		.map((line) => line.trim())
 		.filter(Boolean)
 		.at(-1);
-	if (lastLine?.toLowerCase() === NO_REPLY_MARKER) {
+	if (lastLine && /(^|\s)\[no-reply\]\s*$/i.test(lastLine)) {
 		return { status: 'no-reply', messageId: latest.id };
 	}
 	return { status: 'answer', messageId: latest.id, text };
