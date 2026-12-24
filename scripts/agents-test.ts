@@ -130,6 +130,14 @@ type AgentEntry = {
 type AgentsResponse = { room_id?: string; agents?: AgentEntry[]; error?: string };
 type SpawnResponse = { agent?: AgentEntry; error?: string };
 type RoomsResponse = { rooms?: Room[]; error?: string };
+type ModelOption = {
+	key: string;
+	name: string;
+	available: boolean;
+	locked_label: string | null;
+};
+type ModelGroup = { id: string; label: string; models: ModelOption[] };
+type ModelsResponse = { groups?: ModelGroup[]; source?: string; error?: string };
 
 const loginRes = await fetch(`${base}/api/auth/login`, {
 	method: 'POST',
@@ -203,6 +211,47 @@ check(
 		agentList.data.room_id === room.id &&
 		Array.isArray(agentList.data.agents),
 	`${agentList.data.agents?.length ?? 0} agent(s)`
+);
+
+const unauthModels = await call<ErrorResponse>({}, 'GET', `${agentsBase}/models`);
+check('unauthenticated models list is rejected', unauthModels.status === 401);
+
+const modelsRes = await call<ModelsResponse>(humanHeaders, 'GET', `${agentsBase}/models`);
+const modelGroups = modelsRes.data.groups ?? [];
+const modelOptions = modelGroups.flatMap((group) => group.models);
+check(
+	'models endpoint returns grouped freebuff model options',
+	modelsRes.status === 200 &&
+		Array.isArray(modelsRes.data.groups) &&
+		modelGroups.length > 0 &&
+		modelGroups.every(
+			(group) =>
+				typeof group.id === 'string' &&
+				group.id.length > 0 &&
+				typeof group.label === 'string' &&
+				group.label.length > 0 &&
+				Array.isArray(group.models) &&
+				group.models.length > 0
+		) &&
+		modelOptions.length > 0 &&
+		modelOptions.every(
+			(option) =>
+				typeof option.key === 'string' &&
+				option.key.length > 0 &&
+				typeof option.name === 'string' &&
+				option.name.length > 0 &&
+				typeof option.available === 'boolean' &&
+				(option.locked_label === null || typeof option.locked_label === 'string') &&
+				(option.available || typeof option.locked_label === 'string')
+		) &&
+		modelOptions.some((option) => option.name === 'Solar Pro 4' && option.available),
+	`${modelOptions.length} model(s) from ${modelsRes.data.source ?? 'unknown'}`
+);
+check(
+	'models endpoint marks paid models as unavailable',
+	modelOptions.some(
+		(option) => !option.available && typeof option.locked_label === 'string'
+	) && !modelOptions.some((option) => !option.available && option.locked_label === null)
 );
 
 const unauthSpawn = await call<ErrorResponse>({}, 'POST', `${agentsBase}/spawn`, {});
