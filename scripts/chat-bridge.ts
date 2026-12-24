@@ -43,6 +43,9 @@ const AUTO_POST_ENABLED = process.env.CHAT_BRIDGE_AUTO_POST !== '0';
 const AUTO_POST_TIMEOUT_MS = Number(
 	process.env.CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS ?? PROMPT_TIMEOUT_MS
 );
+const AUTO_POST_EMPTY_GRACE_MS = Number(
+	process.env.CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS ?? 3000
+);
 const SESSION_POLL_MS = Number(process.env.CHAT_BRIDGE_SESSION_POLL_MS ?? 1000);
 const MAX_CHAT_MESSAGE_LENGTH = 8000;
 
@@ -323,6 +326,7 @@ async function autoPostAnswer(
 ): Promise<void> {
 	if (!AUTO_POST_ENABLED || !baseline) return;
 	const deadline = Date.now() + AUTO_POST_TIMEOUT_MS;
+	let emptySince: number | null = null;
 	for (;;) {
 		const result = readFreebuffTurnResult(name, cwd, baseline);
 		if (result.status === 'answer') {
@@ -342,10 +346,15 @@ async function autoPostAnswer(
 			return;
 		}
 		if (result.status === 'empty') {
-			log(
-				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} has no final text`
-			);
-			return;
+			if (emptySince === null) emptySince = Date.now();
+			if (Date.now() - emptySince >= AUTO_POST_EMPTY_GRACE_MS) {
+				log(
+					`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} has no final text`
+				);
+				return;
+			}
+			await sleep(SESSION_POLL_MS);
+			continue;
 		}
 		if (result.status === 'no-reply') {
 			log(
