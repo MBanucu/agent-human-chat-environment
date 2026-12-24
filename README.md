@@ -297,9 +297,13 @@ To remove that mapping: `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock ser
 
 Two freebuff agents (`freebuff-1` and `freebuff-2`) run in herdr and are
 participants in every room. Each bearer token lives in
-`~/.config/agent-human-chat-environment/agents/<name>.token` (mode 600, never printed). Set
-`CHAT_BRIDGE_AGENTS` to a comma-separated list to change the bridged agents;
-the default is `freebuff-1,freebuff-2`.
+`~/.config/agent-human-chat-environment/agents/<name>.token` (mode 600, never
+printed). By default the bridge discovers agents dynamically from those
+`*.token` file names on every poll cycle, so a newly provisioned agent is
+picked up within one poll interval (default 1500 ms) without a bridge restart;
+a removed token file stops that agent's worker cleanly. Set
+`CHAT_BRIDGE_AGENTS` to a comma-separated list to use a fixed explicit roster
+instead; an empty or whitespace-only value behaves like unset.
 
 - Helper CLI for agents:
   `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send <agent> [room] [args...]`
