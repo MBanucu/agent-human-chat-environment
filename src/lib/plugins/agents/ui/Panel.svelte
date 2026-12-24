@@ -1,0 +1,436 @@
+<script lang="ts">
+	import type { PluginPanelProps } from '../../../plugin-ui';
+
+	const { roomId, participant, roomArchived, revision }: PluginPanelProps = $props();
+
+	type SpawnedBySummary = {
+		participant_id: string;
+		username: string;
+		display_name: string;
+	};
+
+	type AgentEntry = {
+		participant_id: string;
+		username: string;
+		display_name: string;
+		spawn_kind: string | null;
+		spawned: boolean;
+		workspace_path: string | null;
+		herdr_tab_id: string | null;
+		herdr_pane_id: string | null;
+		spawned_at: string | null;
+		spawned_by: SpawnedBySummary | null;
+	};
+
+	const isHuman = $derived(participant.kind === 'human');
+
+	let agents = $state<AgentEntry[]>([]);
+	let loaded = $state(false);
+	let loadError = $state('');
+	let spawning = $state(false);
+	let spawnError = $state('');
+	let spawnNotice = $state('');
+	let loadSeq = 0;
+	let lastRoomId: string | null = null;
+
+	$effect(() => {
+		void loadAgents(roomId, revision);
+	});
+
+	async function loadAgents(
+		targetRoomId = roomId,
+		loadRevision = revision
+	): Promise<void> {
+		void loadRevision;
+		if (lastRoomId !== targetRoomId) {
+			lastRoomId = targetRoomId;
+			agents = [];
+			loaded = false;
+			loadError = '';
+		}
+		const seq = ++loadSeq;
+		try {
+			const response = await fetch(
+				`/api/rooms/${encodeURIComponent(targetRoomId)}/plugins/agents`
+			);
+			if (seq !== loadSeq) return;
+			const data = (await response.json().catch(() => ({}))) as {
+				agents?: AgentEntry[];
+				error?: string;
+			};
+			if (!response.ok) {
+				loadError = 'Could not load agents.';
+				return;
+			}
+			if (seq !== loadSeq) return;
+			agents = Array.isArray(data.agents) ? data.agents : [];
+			loaded = true;
+			loadError = '';
+		} catch {
+			if (seq === loadSeq) loadError = 'Could not load agents.';
+		}
+	}
+
+	function spawnErrorMessage(code: string | undefined): string {
+		switch (code) {
+			case 'agent_spawn_in_progress':
+				return 'A spawn is already running. Wait for it to finish.';
+			case 'room_archived':
+				return 'This room is archived, so it cannot spawn an agent.';
+			case 'herdr_spawn_failed':
+				return 'Could not start the agent in herdr. No agent was added.';
+			case 'humans_only':
+				return 'Only human viewers can spawn agents.';
+			default:
+				return 'Could not spawn an agent. Try again.';
+		}
+	}
+
+	async function spawnAgent(): Promise<void> {
+		if (!isHuman || spawning || roomArchived) return;
+		spawning = true;
+		spawnError = '';
+		spawnNotice = '';
+		try {
+			const response = await fetch(
+				`/api/rooms/${encodeURIComponent(roomId)}/plugins/agents/spawn`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: '{}'
+				}
+			);
+			const data = (await response.json().catch(() => ({}))) as {
+				agent?: AgentEntry;
+				error?: string;
+			};
+			if (!response.ok) {
+				spawnError = spawnErrorMessage(data.error);
+				return;
+			}
+			const name = data.agent?.display_name || data.agent?.username || 'new agent';
+			spawnNotice = `Started ${name}. It appears below in the Herdr tab.`;
+			await loadAgents();
+		} catch {
+			spawnError = spawnErrorMessage(undefined);
+		} finally {
+			spawning = false;
+		}
+	}
+
+	function formatTime(value: string | null): string {
+		if (!value) return '';
+		const date = new Date(value);
+		if (Number.isNaN(date.getTime())) return '';
+		return date.toLocaleString();
+	}
+</script>
+
+<div class="agents-plugin">
+	<div class="agents-head">
+		<h2 class="agents-title">Agents</h2>
+		<p class="muted small agents-intro">
+			Spawning starts a new read-only-managed freebuff participant and a herdr pane. Watch it below
+			in the Herdr monitor tab.
+		</p>
+	</div>
+
+	{#if roomArchived}
+		<p class="muted small agents-archived">
+			This room is archived. Agents are read-only and spawning is disabled.
+		</p>
+	{/if}
+
+	{#if isHuman}
+		<div class="agents-spawn-row">
+			<button
+				type="button"
+				class="agents-spawn"
+				onclick={spawnAgent}
+				disabled={spawning || roomArchived}
+			>
+				{spawning ? 'Spawning…' : 'Spawn freebuff agent'}
+			</button>
+			<span class="muted small agents-spawn-hint">Starts a new herdr session.</span>
+		</div>
+	{:else}
+		<p class="muted small agents-human-only">Spawning is available to human viewers only.</p>
+	{/if}
+
+	<div class="agents-notices" aria-live="polite">
+		{#if spawnError}
+			<p class="error small agents-notice">{spawnError}</p>
+		{/if}
+		{#if spawnNotice}
+			<p class="agents-success small agents-notice">{spawnNotice}</p>
+		{/if}
+	</div>
+
+	{#if loadError}
+		<p class="error small">{loadError}</p>
+	{:else if !loaded}
+		<p class="muted small">Loading agents…</p>
+	{:else if agents.length === 0}
+		<p class="muted small">No agents in this room yet.</p>
+	{:else}
+		<div class="agents-list" role="list" aria-label="Room agents">
+			{#each agents as agent (agent.participant_id)}
+				<article class="agent-card" role="listitem">
+					<div class="agent-card-head">
+						<div class="agent-identity">
+							<strong class="agent-name">{agent.display_name}</strong>
+							<span class="agent-username muted small">@{agent.username}</span>
+						</div>
+						<span class="agent-badge {agent.spawned ? 'spawned' : 'existing'}">
+							{agent.spawned ? 'spawned' : 'existing'}
+						</span>
+					</div>
+					<dl class="agent-meta">
+						{#if agent.spawn_kind}
+							<div class="agent-meta-row">
+								<dt>Kind</dt>
+								<dd>{agent.spawn_kind}</dd>
+							</div>
+						{/if}
+						{#if agent.workspace_path}
+							<div class="agent-meta-row">
+								<dt>Workspace</dt>
+								<dd class="agent-path">{agent.workspace_path}</dd>
+							</div>
+						{/if}
+						{#if agent.herdr_tab_id || agent.herdr_pane_id}
+							<div class="agent-meta-row">
+								<dt>Herdr</dt>
+								<dd>
+									{#if agent.herdr_tab_id}tab {agent.herdr_tab_id}{/if}{#if agent.herdr_tab_id && agent.herdr_pane_id}
+										·{/if}{#if agent.herdr_pane_id}
+										pane {agent.herdr_pane_id}{/if}
+								</dd>
+							</div>
+						{/if}
+						{#if agent.spawned_by?.display_name}
+							<div class="agent-meta-row">
+								<dt>Spawned by</dt>
+								<dd>{agent.spawned_by.display_name}</dd>
+							</div>
+						{/if}
+						{#if formatTime(agent.spawned_at)}
+							<div class="agent-meta-row">
+								<dt>Spawned at</dt>
+								<dd>{formatTime(agent.spawned_at)}</dd>
+							</div>
+						{/if}
+					</dl>
+				</article>
+			{/each}
+		</div>
+	{/if}
+</div>
+
+<style>
+	.agents-plugin {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		min-width: 0;
+		max-width: 100%;
+	}
+
+	.agents-head {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		min-width: 0;
+	}
+
+	.agents-title {
+		margin: 0;
+		font-size: 0.78rem;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		color: var(--muted);
+	}
+
+	.agents-intro,
+	.agents-archived,
+	.agents-human-only {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.agents-spawn-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.4rem;
+		min-width: 0;
+	}
+
+	.agents-spawn {
+		font-size: 0.73rem;
+		padding: 0.34rem 0.55rem;
+		border-radius: 7px;
+		border: 1px solid var(--accent);
+		background: rgba(88, 166, 255, 0.16);
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.agents-spawn:hover:not(:disabled),
+	.agents-spawn:focus-visible {
+		background: rgba(88, 166, 255, 0.26);
+	}
+
+	.agents-spawn:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+
+	.agents-spawn-hint {
+		min-width: 0;
+	}
+
+	.agents-notices {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+	}
+
+	.agents-notices:empty {
+		display: none;
+	}
+
+	.agents-notice {
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.agents-success {
+		color: #68d391;
+	}
+
+	.agents-list {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		min-width: 0;
+	}
+
+	.agent-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		min-width: 0;
+		border: 1px solid var(--border);
+		border-radius: 9px;
+		padding: 0.45rem 0.5rem;
+		background: var(--panel-2);
+	}
+
+	.agent-card-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+
+	.agent-identity {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.agent-name {
+		font-size: 0.8rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.agent-username {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.agent-badge {
+		flex-shrink: 0;
+		font-size: 0.6rem;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		padding: 0.08rem 0.34rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+	}
+
+	.agent-badge.spawned {
+		color: #68d391;
+		border-color: rgba(104, 211, 145, 0.5);
+	}
+
+	.agent-badge.existing {
+		color: #90cdf4;
+		border-color: rgba(144, 205, 244, 0.4);
+	}
+
+	.agent-meta {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		margin: 0;
+		font-size: 0.66rem;
+		min-width: 0;
+	}
+
+	.agent-meta-row {
+		display: flex;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+
+	.agent-meta-row dt {
+		flex: 0 0 auto;
+		color: var(--muted);
+		text-transform: uppercase;
+		letter-spacing: 0.03em;
+		font-size: 0.58rem;
+		padding-top: 0.05rem;
+	}
+
+	.agent-meta-row dd {
+		margin: 0;
+		min-width: 0;
+		color: #cbd5e1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.agent-meta-row dd.agent-path {
+		overflow-wrap: anywhere;
+		white-space: normal;
+		word-break: break-word;
+	}
+
+	@media (max-height: 640px) {
+		.agents-plugin {
+			gap: 0.35rem;
+		}
+
+		.agent-card {
+			padding: 0.32rem 0.4rem;
+			gap: 0.2rem;
+		}
+
+		.agents-intro {
+			display: none;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.agents-spawn {
+			transition: none;
+		}
+	}
+</style>
