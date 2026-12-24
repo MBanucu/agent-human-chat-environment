@@ -111,7 +111,7 @@ current chat.
 
 Chat core provides only general chat concepts: participants, rooms, messages,
 locks, read acknowledgements, clears/archives, SSE, authentication, and the UI
-shell. Board and polls are plugins, and their code, storage, HTTP handlers,
+shell. Board, polls and herdr are plugins, and their code, storage, HTTP handlers,
 CLI commands and UI live in separate plugin directories:
 
 - `src/lib/plugins/<id>/server.ts` exports the plugin contract (`id`, `name`,
@@ -185,6 +185,40 @@ at most 2000 characters, owner at most 80 characters, 200 cards per room.
 - Clearing the chat only archives and removes chat messages; it leaves the
   room board unchanged. A fork of an archived chat loads the transcript into a
   new room with an empty board.
+
+### Herdr monitor (plugin)
+
+The herdr plugin (`/api/rooms/:id/plugins/herdr`) adds a **Herdr** plugin tab
+with a read-only live terminal viewer for background herdr agents. It renders
+agent terminal snapshots with `@xterm/xterm` (dependency, bundled only on the
+client) and never sends keystrokes or mutations to herdr.
+
+- All herdr endpoints are human-only: agents get `403 humans_only` and
+  unauthenticated callers get `401`. Archived rooms stay readable because the
+  monitor is read-only and has no write endpoint.
+- `GET /api/rooms/:id/plugins/herdr/agents` runs `herdr agent list` and returns
+  `{agents, fetched_at}` with each agent's `name`, `agent`, `status`, turn
+  `phase`/`outcome`, `cwd`, `title` and `tab_id`/`pane_id`/`workspace_id`/`focused`.
+- `GET /api/rooms/:id/plugins/herdr/agents/:name/output?lines=N&source=visible`
+  runs `herdr agent read <name> --format ansi --lines <N> --source <SOURCE>` and
+  returns `{agent, source, lines, ansi, fetched_at}`. `name` must match
+  `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`, `source` is `visible` (default),
+  `recent` or `recent-unwrapped`, and `lines` is 10-200 (default 80). The list
+  is checked before the read so unknown agents return `404 agent_not_found`.
+  The ANSI snapshot is capped at 256 KB and its escapes are preserved for
+  xterm.js. Herdr failures return `502 herdr_unavailable`.
+- The only herdr commands the plugin runs are `agent list` and
+  `agent read ...`; no spawn, prompt, send-keys or close commands exist. The
+  executable path resolves from `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN`, then
+  `HERDR_BIN`, then `~/bin/herdr`, and is invoked directly with `execFile`.
+- The panel lists agents, prefers a `working`/`running` agent on first load,
+  polls the list (~3 s) and selected output (~1 s) while the document is
+  visible, resizes the terminal to the snapshot width so TUI columns stay
+  readable, and keeps the last frame with a stale indicator if a poll fails.
+- No database table is needed (the migration is a no-op).
+- Herdr test: `npm run test:herdr` (read-only checks against a scratch service;
+  set `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN` on the server to a temporary fake
+  herdr).
 
 ### Polls (plugin)
 
@@ -323,8 +357,10 @@ the default is `freebuff-1,freebuff-2`.
 - Settings test: `npm run test:settings` (checks plugin manifest enable state,
   human-only toggling, validation, SSE `plugins` invalidation,
   `403 plugin_disabled` enforcement, data preservation and re-enable behavior).
-- All automated checks: `npm test` (smoke + board + poll + settings + lock
-  queue; writes test messages/rooms to the target database, so point
+- Herdr test: `npm run test:herdr` (read-only checks for the herdr monitor:
+  human-only auth, list/output validation, and no-mutation behavior).
+- All automated checks: `npm test` (smoke + board + poll + settings + herdr +
+  lock queue; writes test messages/rooms to the target database, so point
   `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
