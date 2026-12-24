@@ -496,7 +496,10 @@ instead; an empty or whitespace-only value behaves like unset.
   token, re-reading that token from the agent roster on every poll cycle and
   retrying once with a newly read token if a poll gets `401`, so closing or
   terminating the first agent does not leave the bridge stuck on a revoked
-  token.
+  token. A `herdr agent prompt --wait` result carrying
+  `agent_prompt_stalled` is treated as accepted (the prompt was submitted, so
+  the batch is not requeued), because freebuff panes can stay reported as
+  `idle` by herdr while the agent is answering.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
   resets that room's cursor to 0, and state from before markers were persisted
