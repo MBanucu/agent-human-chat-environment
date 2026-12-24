@@ -71,21 +71,42 @@ function tokenFor(name: string): string {
 	return readAgentToken(name, join(CONFIG_DIR, 'agents'));
 }
 
-async function api<T>(path: string, options: BridgeApiOptions = {}): Promise<T> {
-	const { method = 'GET', token = watcherToken, body } = options;
-	const response = await fetch(`${BASE}${path}`, {
-		method,
-		headers: {
-			authorization: `Bearer ${token}`,
-			...(body ? { 'content-type': 'application/json' } : {})
-		},
-		body: body ? JSON.stringify(body) : undefined
-	});
-	const data = (await response.json().catch(() => ({}))) as T & ApiErrorPayload;
-	if (!response.ok) {
-		throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${response.status}`);
+function refreshWatcherToken(): void {
+	const name = agents[0];
+	if (!name) return;
+	try {
+		watcherToken = tokenFor(name);
+	} catch {
+		// Keep the last token if the chosen agent's file disappeared mid-cycle.
 	}
-	return data;
+}
+
+async function api<T>(path: string, options: BridgeApiOptions = {}): Promise<T> {
+	const { method = 'GET', token: explicitToken, body } = options;
+	let token = explicitToken ?? watcherToken;
+	for (let attempt = 0; ; attempt += 1) {
+		const response = await fetch(`${BASE}${path}`, {
+			method,
+			headers: {
+				authorization: `Bearer ${token}`,
+				...(body ? { 'content-type': 'application/json' } : {})
+			},
+			body: body ? JSON.stringify(body) : undefined
+		});
+		if (response.status === 401 && explicitToken === undefined && attempt === 0) {
+			const previous = token;
+			refreshWatcherToken();
+			if (watcherToken && watcherToken !== previous) {
+				token = watcherToken;
+				continue;
+			}
+		}
+		const data = (await response.json().catch(() => ({}))) as T & ApiErrorPayload;
+		if (!response.ok) {
+			throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${response.status}`);
+		}
+		return data;
+	}
 }
 
 function loadState(): void {
@@ -149,6 +170,7 @@ function refreshAgents(): void {
 			startWorker(name);
 		}
 	}
+	refreshWatcherToken();
 }
 
 function run(cmd: string, args: string[], timeout: number): Promise<RunResult> {
@@ -333,6 +355,7 @@ async function main(): Promise<void> {
 	for (const name of agents) startWorker(name);
 	for (;;) {
 		refreshAgents();
+		refreshWatcherToken();
 		try {
 			await refreshRooms();
 		} catch (error: unknown) {

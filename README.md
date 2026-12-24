@@ -491,7 +491,12 @@ instead; an empty or whitespace-only value behaves like unset.
   in the format `#<message_id> / @<username>` followed by a `---` delimiter
   line, a blank line and the message body, and prompts them via
   `herdr agent prompt <name> ...`. Mentions no longer change routing. Agent
-  replies are posted through the helper with each agent's own token.
+  replies are posted through the helper with each agent's own token. The
+  bridge authenticates its own room polling with the first discovered agent's
+  token, re-reading that token from the agent roster on every poll cycle and
+  retrying once with a newly read token if a poll gets `401`, so closing or
+  terminating the first agent does not leave the bridge stuck on a revoked
+  token.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`; logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
 
