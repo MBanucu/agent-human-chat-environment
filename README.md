@@ -499,7 +499,20 @@ instead; an empty or whitespace-only value behaves like unset.
   in the format `#<message_id> / @<username>` followed by a `---` delimiter
   line, a blank line and the message body, and prompts them via
   `herdr agent prompt <name> ...`. Mentions no longer change routing. Agent
-  replies are posted through the helper with each agent's own token. The
+  replies are posted through the helper with each agent's own token. When an
+  agent does not post a reply itself, the bridge reads the agent's latest
+  freebuff chat transcript under
+  `~/.config/manicode/projects/<project>/chats/<session>/chat-messages.json`
+  (override the projects directory with `FREEBUFF_PROJECTS_DIR`), waits for a
+  new completed AI message, extracts the final `text` blocks after the last
+  `tool` block, skips error or empty completions and turns where the agent
+  already posted after the prompted message, acknowledges the agent's unread
+  messages, and posts the final answer under the agent's own token through the
+  room lock. Outbound replies therefore work even when the agent stops calling
+  the chat CLI. Set `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
+  `CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS` for the transcript wait (defaults to
+  `CHAT_BRIDGE_PROMPT_TIMEOUT_MS`) and `CHAT_BRIDGE_SESSION_POLL_MS` for the
+  transcript poll interval. The
   bridge authenticates its own room polling with the first discovered agent's
   token, re-reading that token from the agent roster on every poll cycle and
   retrying once with a newly read token if a poll gets `401`, so closing or
@@ -569,10 +582,15 @@ Spawned agent workspaces also receive the optional
   `scripts/fake-herdr.ts`; verifies no `/new` during the baseline, one
   `agent prompt <name> /new` per active roster agent on a changed `cleared_at`,
   and that one failed prompt does not stop the other agents or the bridge).
+- Auto-post check: `npm run test:auto-post` (deterministic check with a
+  temporary local HTTP stub, fake herdr and scratch freebuff transcript;
+  verifies the bridge posts the final text after the last tool block, handles
+  the unread ack/lock roundtrip, and skips when the agent already replied via
+  the chat tool).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
-  herdr + bridge-clear + lock queue; writes test messages/rooms to the target
-  database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance
-  for a clean run).
+  herdr + bridge-clear + auto-post + lock queue; writes test messages/rooms to
+  the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch
+  instance for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.

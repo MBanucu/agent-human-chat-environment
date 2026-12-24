@@ -6,7 +6,13 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 type FakeTab = { username: string; paneId: string; cwd: string | null };
-type FakeAgent = { name: string; tabId: string; paneId: string; cwd: string | null };
+type FakeAgent = {
+	name: string;
+	tabId: string;
+	paneId: string;
+	cwd: string | null;
+	status?: string;
+};
 type FakeState = {
 	nextTab: number;
 	nextPane: number;
@@ -199,8 +205,8 @@ async function main(): Promise<void> {
 					agents: agents.map((agent) => ({
 						name: agent.name,
 						agent: 'freebuff',
-						agent_status: 'running',
-						status: 'running',
+						agent_status: agent.status ?? 'running',
+						status: agent.status ?? 'running',
 						tab_id: agent.tabId,
 						pane_id: agent.paneId,
 						workspace_id: null,
