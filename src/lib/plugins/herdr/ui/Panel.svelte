@@ -411,6 +411,7 @@
 <style>
 	.herdr-plugin {
 		height: 100%;
+		min-width: 0;
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
@@ -469,6 +470,7 @@
 
 	.herdr-layout {
 		flex: 1;
+		min-width: 0;
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
@@ -636,6 +638,9 @@
 
 	.herdr-scroll {
 		flex: 1;
+		width: 100%;
+		max-width: 100%;
+		min-width: 0;
 		min-height: 72px;
 		max-height: none;
 		overflow: auto;
@@ -651,6 +656,57 @@
 
 	.herdr-term-host :global(.xterm) {
 		height: auto;
+	}
+
+	@media (max-height: 640px) {
+		.herdr-plugin:not(.expanded) {
+			gap: 0.25rem;
+		}
+
+		.herdr-plugin:not(.expanded) .herdr-head-copy .muted,
+		.herdr-plugin:not(.expanded) .agent-meta,
+		.herdr-plugin:not(.expanded) .agent-title,
+		.herdr-plugin:not(.expanded) .viewer-meta,
+		.herdr-plugin:not(.expanded) .viewer-cwd {
+			display: none;
+		}
+
+		.herdr-plugin:not(.expanded) .herdr-layout {
+			gap: 0.25rem;
+		}
+
+		.herdr-plugin:not(.expanded) .herdr-list {
+			gap: 0.25rem;
+		}
+
+		.herdr-plugin:not(.expanded) .herdr-agent {
+			padding: 0.12rem 0.35rem;
+			gap: 0.1rem;
+		}
+
+		.herdr-plugin:not(.expanded) .herdr-viewer-head {
+			flex-direction: row;
+			align-items: center;
+			flex-wrap: nowrap;
+			gap: 0.3rem;
+		}
+
+		.herdr-plugin:not(.expanded) .viewer-main {
+			flex-wrap: nowrap;
+			min-width: 0;
+		}
+
+		.herdr-plugin:not(.expanded) .viewer-title {
+			flex: 1 1 auto;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.herdr-plugin:not(.expanded) .herdr-scroll {
+			min-height: 48px;
+		}
 	}
 
 	@media (prefers-reduced-motion: reduce) {
