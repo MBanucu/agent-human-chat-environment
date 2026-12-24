@@ -13,8 +13,11 @@ export type FreebuffSessionBaseline = {
 export type FreebuffTurnResult =
 	| { status: 'pending' }
 	| { status: 'empty'; messageId: string }
+	| { status: 'no-reply'; messageId: string }
 	| { status: 'error'; messageId: string }
 	| { status: 'answer'; messageId: string; text: string };
+
+export const NO_REPLY_MARKER = '[no-reply]';
 
 function isRecord(value: unknown): value is JsonRecord {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -130,5 +133,13 @@ export function readFreebuffTurnResult(
 	if (latest.userError) return { status: 'error', messageId: latest.id };
 	const text = finalAnswerText(latest);
 	if (!text) return { status: 'empty', messageId: latest.id };
+	const lastLine = text
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.at(-1);
+	if (lastLine?.toLowerCase() === NO_REPLY_MARKER) {
+		return { status: 'no-reply', messageId: latest.id };
+	}
 	return { status: 'answer', messageId: latest.id, text };
 }

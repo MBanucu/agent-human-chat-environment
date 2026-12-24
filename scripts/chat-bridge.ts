@@ -22,6 +22,7 @@ import {
 } from './lib/common.ts';
 import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discovery.ts';
 import {
+	NO_REPLY_MARKER,
 	readFreebuffTurnResult,
 	snapshotFreebuffSession,
 	type FreebuffSessionBaseline
@@ -346,6 +347,12 @@ async function autoPostAnswer(
 			);
 			return;
 		}
+		if (result.status === 'no-reply') {
+			log(
+				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} marked no-reply`
+			);
+			return;
+		}
 		if (Date.now() >= deadline) {
 			log(`auto-post timed out waiting for ${name} in #${roomSlug}`);
 			return;
@@ -435,7 +442,7 @@ async function worker(name: string): Promise<void> {
 				const next = queue.shift();
 				if (next) batch.push(next);
 			}
-			const prompt = formatAgentPrompt(batch);
+			const prompt = `${formatAgentPrompt(batch)}\n\n[bridge] Your final answer is posted to the chat automatically. If no reply belongs in the chat, end with a final line containing exactly ${NO_REPLY_MARKER}.`;
 			const baseline = AUTO_POST_ENABLED ? snapshotFreebuffSession(name, info?.cwd ?? null) : null;
 			const afterMessageId = Math.max(...batch.map((message) => message.id));
 			log(

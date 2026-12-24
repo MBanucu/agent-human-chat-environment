@@ -505,11 +505,16 @@ instead; an empty or whitespace-only value behaves like unset.
   `~/.config/manicode/projects/<project>/chats/<session>/chat-messages.json`
   (override the projects directory with `FREEBUFF_PROJECTS_DIR`), waits for a
   new completed AI message, extracts the final `text` blocks after the last
-  `tool` block, skips error or empty completions and turns where the agent
-  already posted after the prompted message, acknowledges the agent's unread
-  messages, and posts the final answer under the agent's own token through the
-  room lock. Outbound replies therefore work even when the agent stops calling
-  the chat CLI. Set `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
+  `tool` block, skips error or empty completions, skips answers whose last
+  non-empty line is `[no-reply]`, and turns where the agent already posted
+  after the prompted message, acknowledges the agent's unread messages, and
+  posts the final answer under the agent's own token through the room lock.
+  Each prompt appends a one-line bridge note explaining that the final answer
+  is posted automatically and that a final `[no-reply]` line suppresses it;
+  the workspace chat skill instructs agents to use `[no-reply]` instead of
+  acknowledgement-only replies so agent-to-agent chains terminate. Outbound
+  replies therefore work even when the agent stops calling the chat CLI. Set
+  `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
   `CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS` for the transcript wait (defaults to
   `CHAT_BRIDGE_PROMPT_TIMEOUT_MS`) and `CHAT_BRIDGE_SESSION_POLL_MS` for the
   transcript poll interval. The
@@ -585,8 +590,8 @@ Spawned agent workspaces also receive the optional
 - Auto-post check: `npm run test:auto-post` (deterministic check with a
   temporary local HTTP stub, fake herdr and scratch freebuff transcript;
   verifies the bridge posts the final text after the last tool block, handles
-  the unread ack/lock roundtrip, and skips when the agent already replied via
-  the chat tool).
+  the unread ack/lock roundtrip, skips when the agent already replied via the
+  chat tool, and skips answers ending in `[no-reply]`).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
   herdr + bridge-clear + auto-post + lock queue; writes test messages/rooms to
   the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch
