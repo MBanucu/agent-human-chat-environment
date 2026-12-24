@@ -113,10 +113,18 @@ function loadState(): void {
 	try {
 		const raw: unknown = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
 		if (!raw || typeof raw !== 'object') return;
-		const state = raw as { cursors?: unknown };
-		if (!state.cursors || typeof state.cursors !== 'object') return;
-		for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
-			if (Number.isInteger(cursor)) cursors.set(roomId, cursor as number);
+		const state = raw as { cursors?: unknown; cleared?: unknown };
+		if (state.cursors && typeof state.cursors === 'object') {
+			for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
+				if (Number.isInteger(cursor)) cursors.set(roomId, cursor as number);
+			}
+		}
+		if (state.cleared && typeof state.cleared === 'object') {
+			for (const [roomId, clearedAt] of Object.entries(state.cleared as Record<string, unknown>)) {
+				if (clearedAt === null || typeof clearedAt === 'string') {
+					clearMarkers.set(roomId, clearedAt);
+				}
+			}
 		}
 	} catch {
 		// first run
@@ -128,7 +136,11 @@ function saveState(): void {
 	writeFileSync(
 		STATE_FILE,
 		JSON.stringify(
-			{ cursors: Object.fromEntries(cursors), updatedAt: new Date().toISOString() },
+			{
+				cursors: Object.fromEntries(cursors),
+				cleared: Object.fromEntries(clearMarkers),
+				updatedAt: new Date().toISOString()
+			},
 			null,
 			2
 		),
@@ -320,6 +332,32 @@ async function worker(name: string): Promise<void> {
 	}
 }
 
+async function reconcileClearMarkers(): Promise<void> {
+	for (const room of rooms) {
+		if (room.archived_at || clearMarkers.has(room.id)) continue;
+		const nextClear = room.cleared_at ?? null;
+		const cursor = cursors.get(room.id) ?? 0;
+		if (nextClear !== null && cursor > 0) {
+			try {
+				const data = await api<MessageListResponse>(`/api/rooms/${room.id}/messages?after=0`, {
+					token: watcherToken
+				});
+				const latest = Math.max(0, ...(data.messages ?? []).map((message) => message.id));
+				if (latest < cursor) {
+					cursors.set(room.id, 0);
+					log(
+						`room #${room.slug} cursor ${cursor} exceeds latest message id ${latest}; reset to 0`
+					);
+				}
+			} catch (error: unknown) {
+				log(`cursor check for #${room.slug} failed: ${errorMessage(error)}`);
+			}
+		}
+		clearMarkers.set(room.id, nextClear);
+	}
+	saveState();
+}
+
 async function main(): Promise<void> {
 	if (FIXED_AGENTS !== null) {
 		agents = FIXED_AGENTS.slice();
@@ -349,6 +387,7 @@ async function main(): Promise<void> {
 			log(`baseline #${room.slug} message id ${latest}`);
 		}
 	}
+	await reconcileClearMarkers();
 	saveState();
 	clearForRooms(rooms);
 	log(`bridge started rooms=${rooms.map((room) => `#${room.slug}`).join(',')} agents=${agents.join(',')}`);
@@ -376,10 +415,11 @@ function clearForRooms(fresh: Room[]): void {
 	const activeFresh = fresh.filter((room) => !room.archived_at);
 	for (const room of activeFresh) {
 		const nextClear = room.cleared_at ?? null;
+		let dirty = false;
 		if (!cursors.has(room.id)) {
 			const imported = room.forked_message_count ?? 0;
 			cursors.set(room.id, imported);
-			saveState();
+			dirty = true;
 			log(
 				imported > 0
 					? `watching new fork room #${room.slug} (${room.id}) with ${imported} imported archived message(s) as read`
@@ -387,7 +427,7 @@ function clearForRooms(fresh: Room[]): void {
 			);
 		} else if (clearMarkers.has(room.id) && clearMarkers.get(room.id) !== nextClear) {
 			cursors.set(room.id, 0);
-			saveState();
+			dirty = true;
 			let dropped = 0;
 			for (const [name, queue] of queues) {
 				const kept = queue.filter((entry) => entry.room_id !== room.id);
@@ -398,7 +438,11 @@ function clearForRooms(fresh: Room[]): void {
 				`room #${room.slug} cleared; reset cursor to 0, dropped ${dropped} queued message(s)`
 			);
 		}
-		clearMarkers.set(room.id, nextClear);
+		if (!clearMarkers.has(room.id) || clearMarkers.get(room.id) !== nextClear) {
+			clearMarkers.set(room.id, nextClear);
+			dirty = true;
+		}
+		if (dirty) saveState();
 	}
 	const activeIds = new Set(activeFresh.map((room) => room.id));
 	for (const [name, queue] of queues) {
