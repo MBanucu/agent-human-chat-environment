@@ -346,8 +346,7 @@ try {
 	const thirdPrompted = await waitFor(() => promptLines().length >= 3, 5000, 'third prompt');
 	check('bridge prompts again for the third message', thirdPrompted);
 	writeAssistantMessage('ai-new-3', [
-		{ type: 'text', textType: 'text', content: 'Nothing new to add.' },
-		{ type: 'text', textType: 'text', content: '[no-reply]' }
+		{ type: 'text', textType: 'text', content: 'Nothing new to add. [no-reply]' }
 	]);
 	const noReply = await waitFor(
 		() => stdout.includes('skipped auto-post for freebuff-1 in #general: session message ai-new-3 marked no-reply'),

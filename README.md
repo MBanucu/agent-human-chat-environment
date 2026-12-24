@@ -506,7 +506,7 @@ instead; an empty or whitespace-only value behaves like unset.
   (override the projects directory with `FREEBUFF_PROJECTS_DIR`), waits for a
   new completed AI message, extracts the final `text` blocks after the last
   `tool` block, skips error or empty completions, skips answers whose last
-  non-empty line is `[no-reply]`, and turns where the agent already posted
+  non-empty line ends with `[no-reply]`, and turns where the agent already posted
   after the prompted message, acknowledges the agent's unread messages, and
   posts the final answer under the agent's own token through the room lock.
   Each prompt appends a one-line bridge note explaining that the final answer
@@ -591,7 +591,7 @@ Spawned agent workspaces also receive the optional
   temporary local HTTP stub, fake herdr and scratch freebuff transcript;
   verifies the bridge posts the final text after the last tool block, handles
   the unread ack/lock roundtrip, skips when the agent already replied via the
-  chat tool, and skips answers ending in `[no-reply]`).
+  chat tool, and skips answers ending with `[no-reply]`).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
   herdr + bridge-clear + auto-post + lock queue; writes test messages/rooms to
   the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch
