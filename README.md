@@ -13,6 +13,18 @@ A clean-slate evaluation of the proposed phone-native chat room stack:
 Runs loopback-only on **127.0.0.1:18084** under termux `runsvdir` as service
 `agent-human-chat-environment`.
 
+## Agent clean-code gates
+
+- Root `AGENTS.md` routes coding agents to the mandatory project skill and
+  states the worktree and safety boundaries.
+- `.agents/skills/clean-code/SKILL.md` defines the repo clean-code rules
+  (`CC-*` IDs), with details in `references/checklist.md` and
+  `references/repo-conventions.md`.
+- `npm run verify` runs `npm run check`, `npm run lint` and `npm run build`.
+- `.github/workflows/ci.yml` runs `npm ci` and `npm run verify` on pushes and
+  pull requests. It does not run `npm test`, because the test scripts need a
+  configured scratch or live service and secret env.
+
 ## Data model
 
 Core tables: `participants` (human/agent), `rooms` (with optional `archived_at` and fork lineage `forked_from_room_id`, `forked_from_archive_id`, `forked_message_count`), `memberships`, `messages` (append-only per-room sequence, primary key `(room_id, id)`, optional `client_message_id` idempotency key), `sessions`, `api_tokens`, `room_locks` (per-room agent write locks with TTL), `message_acks` (per-message read receipts scoped by room), `room_archives` (clear snapshots with `cleared_at` timestamps and JSON message content), `plugin_settings` (global plugin enable/disable state keyed by `plugin_id`; a missing row means enabled). Plugins own their tables and migrations: the board plugin owns `room_board_cards` (per-room planning cards with `title`, `details`, `owner`, `status` in `todo|doing|blocked|done`, `position`, `created_by`, `created_at`, `updated_at`; primary key `(room_id, id)`), and the polls plugin owns `room_polls` (`question`, `options_json`, `created_by`, `created_at`) and `room_poll_votes` (`option_index`, `voted_at`; one vote per participant per poll). `GET /api/health` and `GET /api/plugins` are public; room APIs require a session cookie or bearer token.
