@@ -65,6 +65,72 @@ export function resolveHerdrBin(): string {
 	return configured || join(homedir(), 'bin', 'herdr');
 }
 
+export function resolveHerdrSessionFile(): string {
+	return (
+		process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE?.trim() ||
+		join(homedir(), '.config', 'herdr', 'session.json')
+	);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function freebuffContinueId(argv: unknown): string | null {
+	if (!Array.isArray(argv)) return null;
+	const args = argv.filter((value): value is string => typeof value === 'string');
+	for (let index = 0; index < args.length; index += 1) {
+		const arg = args[index];
+		if (arg === '--continue') {
+			const next = args[index + 1]?.trim();
+			return next ? next : null;
+		}
+		if (arg.startsWith('--continue=')) {
+			const value = arg.slice('--continue='.length).trim();
+			return value ? value : null;
+		}
+	}
+	return null;
+}
+
+function isFreebuffResume(resume: unknown): boolean {
+	if (!isRecord(resume)) return false;
+	if (resume.agent === 'freebuff' || resume.source === 'freebuff') return true;
+	if (!Array.isArray(resume.argv)) return false;
+	const command = resume.argv[0];
+	return typeof command === 'string' && command.split('/').pop() === 'freebuff';
+}
+
+function collectFreebuffSessionIds(node: unknown, result: Map<string, string>): void {
+	if (Array.isArray(node)) {
+		for (const item of node) collectFreebuffSessionIds(item, result);
+		return;
+	}
+	if (!isRecord(node)) return;
+	const agentName = typeof node.agent_name === 'string' ? node.agent_name.trim() : '';
+	const resume = node.agent_resume;
+	if (agentName && isRecord(resume) && isFreebuffResume(resume)) {
+		const chatId = freebuffContinueId(resume.argv);
+		if (chatId) result.set(agentName, chatId);
+	}
+	for (const value of Object.values(node)) collectFreebuffSessionIds(value, result);
+}
+
+export function readFreebuffSessionIds(
+	sessionFile = resolveHerdrSessionFile()
+): Map<string, string> {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(sessionFile, 'utf8'));
+	} catch {
+		// Missing, unreadable or malformed session metadata yields no ids.
+		return new Map();
+	}
+	const result = new Map<string, string>();
+	collectFreebuffSessionIds(parsed, result);
+	return result;
+}
+
 export function herdrChildEnv(herdrBin: string): NodeJS.ProcessEnv {
 	return {
 		...process.env,

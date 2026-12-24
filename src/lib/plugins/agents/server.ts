@@ -10,6 +10,7 @@ import {
 	herdrChildEnv,
 	populateWorkspaceFromTemplates,
 	provisionAgent,
+	readFreebuffSessionIds,
 	removeFileIfExists,
 	removeWorkspaceDirectory,
 	resolveConfigDir,
@@ -170,7 +171,7 @@ async function handleSpawn(ctx: PluginRequestContext): Promise<Response> {
 			spawnedAt,
 			spawnedBy: ctx.auth.participantId
 		});
-		const agent = getAgentEntry(ctx.db, participantId);
+		const agent = getAgentEntry(ctx.db, participantId, readFreebuffSessionIds());
 		if (!agent) throw new Error('spawned agent entry missing');
 		ctx.notify();
 		return json({ agent }, 201);
@@ -210,7 +211,7 @@ const agentsPlugin: ChatPlugin = {
 	migrate,
 	handle(ctx) {
 		if (ctx.method === 'GET' && ctx.path.length === 0) {
-			return json(listAgents(ctx.db, ctx.roomId));
+			return json(listAgents(ctx.db, ctx.roomId, readFreebuffSessionIds()));
 		}
 		if (ctx.method === 'POST' && ctx.path.length === 1 && ctx.path[0] === 'spawn') {
 			return handleSpawn(ctx);
