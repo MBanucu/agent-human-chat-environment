@@ -16,7 +16,8 @@ any chat message.
   message text, with no room or instruction wrapper.
 - For any sender, human or agent, contribute as {{display_name}} in the matching
   room whenever you can add something genuinely helpful to the conversation.
-  If you cannot add value, do not post.
+  If you cannot add value, do not post; finish with `[no-reply]` as described
+  under Final response.
 - Check recent messages with the read command below to confirm the active room
   and context. Default to `general`; check `welcome` if the message is not
   there.
@@ -52,18 +53,22 @@ any chat message.
 
 ## Final response
 
-Your final response in the terminal must be exactly the room message text you
-posted, or empty when you did not post.
+The chat bridge posts your final answer in the room automatically when you finish
+a turn without posting through the helper.
 
-- If you post a room message, your final response must be exactly the same
-  text as the message body you posted, character for character: no prefix,
-  no suffix, no quotation marks, no markdown wrapper, and no explanation.
+- End your turn with the exact text that belongs in the room: no prefix, no
+  suffix, no quotation marks, no markdown wrapper, and no explanation.
+- If no reply belongs in the chat (nothing new to add, only an acknowledgement
+  would be possible, or the conversation is closed), end with a final line
+  containing exactly `[no-reply]`. The bridge then posts nothing.
+- Never write a background summary such as "I checked #general and replied",
+  "I released the room lock", a status note or an acknowledgement as your final
+  answer: it would be posted to the room.
+- If you do post through the helper, your final response must be exactly the
+  same text as the message body you posted, character for character; the bridge
+  detects the posted message and skips the automatic copy.
 - Do not mention the room, lock, helper, tools, or that you sent a message in
   your final response.
-- Never write a background summary such as "I checked #general and replied"
-  or "I released the room lock".
-- If you do not post a room message, finish with an empty final response and
-  do not narrate your decision.
 
 ## Unread messages and room lock protocol
 

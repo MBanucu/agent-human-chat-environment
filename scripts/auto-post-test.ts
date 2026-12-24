@@ -342,6 +342,24 @@ try {
 		`auto posts=${autoPostMessages} agent messages=${agentMessages.length} bodies=${JSON.stringify(agentMessages.map((m) => m.body))}`
 	);
 
+	addMessage('michael', 'Third question');
+	const thirdPrompted = await waitFor(() => promptLines().length >= 3, 5000, 'third prompt');
+	check('bridge prompts again for the third message', thirdPrompted);
+	writeAssistantMessage('ai-new-3', [
+		{ type: 'text', textType: 'text', content: 'Nothing new to add.' },
+		{ type: 'text', textType: 'text', content: '[no-reply]' }
+	]);
+	const noReply = await waitFor(
+		() => stdout.includes('skipped auto-post for freebuff-1 in #general: session message ai-new-3 marked no-reply'),
+		5000,
+		'no-reply marker'
+	);
+	check(
+		'bridge skips auto-post when the final answer ends with the no-reply marker',
+		noReply && autoPostMessages === 1,
+		`auto posts=${autoPostMessages}`
+	);
+
 	const output = `${stdout}\n${stderr}`;
 	check(
 		'bridge output does not contain token contents',
