@@ -18,6 +18,7 @@
 		"check": "node ./node_modules/@sveltejs/kit/svelte-kit.js sync && node ./node_modules/svelte-check/bin/svelte-check --tsconfig ./tsconfig.json",
 		"lint": "node ./node_modules/eslint/bin/eslint.js .",
 		"lint:fix": "node ./node_modules/eslint/bin/eslint.js . --fix",
+		"verify": "npm run check && npm run lint && npm run build",
 		"provision": "node ./scripts/provision.ts",
 		"smoke": "node ./scripts/smoke.ts",
 		"test:queue": "node ./scripts/lock-queue-test.ts",
