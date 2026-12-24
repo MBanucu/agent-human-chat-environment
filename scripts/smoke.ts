@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 // End-to-end smoke test for agent-human-chat-environment. Run against a live service:
 //   npm run smoke
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverAgentNames } from './lib/agent-discovery.ts';
 import {
 	parseEnvFile,
 	readAgentToken,
@@ -103,6 +100,15 @@ const configDir = resolveConfigDir();
 const envFile =
 	process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_ENV ?? join(configDir, 'agent-human-chat-environment.env');
 
+const env = parseEnvFile(envFile);
+const agentToken = env.AGENT_TOKEN;
+const humanUsername = env.HUMAN_USERNAME;
+const humanPassword = env.HUMAN_PASSWORD;
+if (!agentToken || !humanUsername || !humanPassword) {
+	console.error(`Missing AGENT_TOKEN, HUMAN_USERNAME or HUMAN_PASSWORD in ${envFile}`);
+	process.exit(1);
+}
+
 async function readJson<T>(response: Response): Promise<T> {
 	return (await response.json().catch(() => ({}))) as T;
 }
@@ -111,83 +117,6 @@ let failed = false;
 function check(name: string, ok: boolean, detail = ''): void {
 	console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
 	if (!ok) failed = true;
-}
-
-// Pure discovery checks use temporary directories and never read live token files.
-function runAgentDiscoveryChecks(): void {
-	const root = mkdtempSync(join(tmpdir(), 'agent-discovery-smoke-'));
-	try {
-		const config = join(root, 'config');
-		const agentsDir = join(config, 'agents');
-		mkdirSync(agentsDir, { recursive: true });
-		writeFileSync(join(agentsDir, 'freebuff-1.token'), '');
-		writeFileSync(join(agentsDir, 'freebuff-2.token'), '');
-		writeFileSync(join(agentsDir, 'freebuff-10.token'), '');
-		writeFileSync(join(agentsDir, '.hidden.token'), '');
-		writeFileSync(join(agentsDir, 'notes.txt'), '');
-		writeFileSync(join(agentsDir, 'Bad.token'), '');
-		writeFileSync(join(agentsDir, 'a.token'), '');
-		mkdirSync(join(agentsDir, 'dir.token'));
-		try {
-			symlinkSync(join(agentsDir, 'freebuff-1.token'), join(agentsDir, 'linked.token'));
-		} catch {
-			// optional symlink check; skip if the filesystem forbids symlinks
-		}
-
-		const explicit = discoverAgentNames(config, ' zeta-1,alpha-2, zeta-1 , bad name!, alpha-2 ');
-		check(
-			'agent discovery: explicit env override keeps order and dedupes, ignoring token files',
-			explicit.join(',') === 'zeta-1,alpha-2',
-			explicit.join(',') || 'none'
-		);
-
-		const whitespace = discoverAgentNames(config, '   ');
-		check(
-			'agent discovery: whitespace-only env behaves like unset',
-			whitespace.join(',') === 'freebuff-1,freebuff-2,freebuff-10',
-			whitespace.join(',') || 'none'
-		);
-
-		const discovered = discoverAgentNames(config, '');
-		check(
-			'agent discovery: unset env discovers valid tokens with natural sort',
-			discovered.join(',') === 'freebuff-1,freebuff-2,freebuff-10',
-			discovered.join(',') || 'none'
-		);
-		check(
-			'agent discovery: hidden, non-token, directories, symlinks and invalid names ignored',
-			!discovered.includes('.hidden') &&
-				!discovered.includes('notes') &&
-				!discovered.includes('dir') &&
-				!discovered.includes('Bad') &&
-				!discovered.includes('a') &&
-				!discovered.includes('linked')
-		);
-
-		writeFileSync(join(agentsDir, 'freebuff-3.token'), '');
-		const afterAdd = discoverAgentNames(config);
-		check(
-			'agent discovery: new token appears on the next discovery call',
-			afterAdd.join(',') === 'freebuff-1,freebuff-2,freebuff-3,freebuff-10',
-			afterAdd.join(',') || 'none'
-		);
-
-		const missing = discoverAgentNames(join(root, 'missing'), '');
-		check('agent discovery: missing directory returns an empty list', missing.length === 0);
-	} finally {
-		rmSync(root, { recursive: true, force: true });
-	}
-}
-
-runAgentDiscoveryChecks();
-
-const env = parseEnvFile(envFile);
-const agentToken = env.AGENT_TOKEN;
-const humanUsername = env.HUMAN_USERNAME;
-const humanPassword = env.HUMAN_PASSWORD;
-if (!agentToken || !humanUsername || !humanPassword) {
-	console.error(`Missing AGENT_TOKEN, HUMAN_USERNAME or HUMAN_PASSWORD in ${envFile}`);
-	process.exit(1);
 }
 
 const healthRes = await fetch(`${base}/api/health`);

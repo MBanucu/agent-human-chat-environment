@@ -16,12 +16,13 @@ import {
 	type Room,
 	type RoomListResponse
 } from './lib/common.ts';
-import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discovery.ts';
 
 const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
-const FIXED_AGENTS = parseExplicitAgentNames(process.env.CHAT_BRIDGE_AGENTS);
-let agents: string[] = [];
+const AGENTS = (process.env.CHAT_BRIDGE_AGENTS ?? 'freebuff-1,freebuff-2')
+	.split(',')
+	.map((name) => name.trim())
+	.filter(Boolean);
 const HERDR_BIN = process.env.HERDR_BIN ?? join(homedir(), 'bin', 'herdr');
 const STATE_FILE =
 	process.env.CHAT_BRIDGE_STATE ??
@@ -56,8 +57,7 @@ type AgentListEntry = {
 	turn?: { phase?: string };
 };
 
-const queues = new Map<string, QueuedMessage[]>();
-const workers = new Set<string>();
+const queues = new Map<string, QueuedMessage[]>(AGENTS.map((name) => [name, []]));
 const cursors = new Map<string, number>();
 const clearMarkers = new Map<string, string | null>();
 let rooms: Room[] = [];
@@ -117,38 +117,7 @@ function saveState(): void {
 
 function targetsFor(message: Message): string[] {
 	const author = String(message.author.username).toLowerCase();
-	return agents.filter((agent) => agent.toLowerCase() !== author);
-}
-
-function startWorker(name: string): void {
-	if (workers.has(name)) return;
-	workers.add(name);
-	void worker(name);
-}
-
-function refreshAgents(): void {
-	if (FIXED_AGENTS !== null) return;
-	const discovered = discoverAgentNames(CONFIG_DIR);
-	const previous = agents;
-	agents = discovered;
-	for (const name of previous) {
-		if (!discovered.includes(name)) {
-			const dropped = queues.get(name)?.length ?? 0;
-			queues.delete(name);
-			log(
-				dropped > 0
-					? `agent ${name} no longer active; dropped ${dropped} queued message(s)`
-					: `agent ${name} no longer active`
-			);
-		}
-	}
-	for (const name of discovered) {
-		if (!queues.has(name)) queues.set(name, []);
-		if (!previous.includes(name)) {
-			log(`discovered new agent ${name}`);
-			startWorker(name);
-		}
-	}
+	return AGENTS.filter((agent) => agent.toLowerCase() !== author);
 }
 
 function run(cmd: string, args: string[], timeout: number): Promise<RunResult> {
@@ -235,84 +204,56 @@ async function pollRoom(room: Room): Promise<void> {
 
 async function worker(name: string): Promise<void> {
 	log(`worker ready for ${name}`);
-	try {
-		for (;;) {
-			if (!agents.includes(name)) {
-				log(`worker for ${name} stopping; agent no longer active`);
-				return;
-			}
-			const queue = queues.get(name);
-			if (!queue) {
-				log(`worker for ${name} stopping; queue removed`);
-				return;
-			}
-			if (!queue.length) {
-				await sleep(POLL_MS);
-				continue;
-			}
-			const status = await agentStatus(name);
-			if (!agents.includes(name)) {
-				log(`worker for ${name} stopping; agent no longer active`);
-				return;
-			}
-			if (status === 'missing') {
-				await sleep(5000);
-				continue;
-			}
-			if (status === 'working' || status === 'blocked') {
-				await sleep(POLL_MS);
-				continue;
-			}
-			if (status !== 'idle' && status !== 'done' && status !== 'unknown') {
-				await sleep(POLL_MS);
-				continue;
-			}
-			const first = queue[0];
-			if (!first) continue;
-			const roomSlug = first.roomSlug;
-			const batch: QueuedMessage[] = [];
-			while (queue.length && batch.length < 3 && queue[0]?.roomSlug === roomSlug) {
-				const next = queue.shift();
-				if (next) batch.push(next);
-			}
-			const prompt = formatAgentPrompt(batch);
-			log(
-				`prompting ${name} in #${roomSlug} with message ids ${batch.map((message) => message.id).join(',')} (status ${status})`
-			);
-			const result = await run(
-				HERDR_BIN,
-				['agent', 'prompt', name, prompt, '--wait', '--timeout', String(PROMPT_TIMEOUT_MS)],
-				PROMPT_TIMEOUT_MS + 30000
-			);
-			if (!result.ok) {
-				log(`prompt failed for ${name}: ${result.error ?? ''} ${result.stderr.slice(0, 300)}`);
-				queue.unshift(...batch);
-				await sleep(5000);
-				continue;
-			}
-			log(`prompt finished for ${name}`);
-			await sleep(500);
+	const queue = queues.get(name);
+	if (!queue) return;
+	for (;;) {
+		if (!queue.length) {
+			await sleep(POLL_MS);
+			continue;
 		}
-	} finally {
-		workers.delete(name);
+		const status = await agentStatus(name);
+		if (status === 'missing') {
+			await sleep(5000);
+			continue;
+		}
+		if (status === 'working' || status === 'blocked') {
+			await sleep(POLL_MS);
+			continue;
+		}
+		if (status !== 'idle' && status !== 'done' && status !== 'unknown') {
+			await sleep(POLL_MS);
+			continue;
+		}
+		const first = queue[0];
+		if (!first) continue;
+		const roomSlug = first.roomSlug;
+		const batch: QueuedMessage[] = [];
+		while (queue.length && batch.length < 3 && queue[0]?.roomSlug === roomSlug) {
+			const next = queue.shift();
+			if (next) batch.push(next);
+		}
+		const prompt = formatAgentPrompt(batch);
+		log(
+			`prompting ${name} in #${roomSlug} with message ids ${batch.map((message) => message.id).join(',')} (status ${status})`
+		);
+		const result = await run(
+			HERDR_BIN,
+			['agent', 'prompt', name, prompt, '--wait', '--timeout', String(PROMPT_TIMEOUT_MS)],
+			PROMPT_TIMEOUT_MS + 30000
+		);
+		if (!result.ok) {
+			log(`prompt failed for ${name}: ${result.error ?? ''} ${result.stderr.slice(0, 300)}`);
+			queue.unshift(...batch);
+			await sleep(5000);
+			continue;
+		}
+		log(`prompt finished for ${name}`);
+		await sleep(500);
 	}
 }
 
 async function main(): Promise<void> {
-	if (FIXED_AGENTS !== null) {
-		agents = FIXED_AGENTS.slice();
-	} else {
-		agents = discoverAgentNames(CONFIG_DIR);
-	}
-	if (!agents.length) {
-		throw new Error(
-			FIXED_AGENTS !== null
-				? 'no agent tokens found: CHAT_BRIDGE_AGENTS has no valid agent names'
-				: `no agent tokens found in ${join(CONFIG_DIR, 'agents')}`
-		);
-	}
-	for (const name of agents) queues.set(name, []);
-	watcherToken = tokenFor(agents[0] ?? '');
+	watcherToken = tokenFor(AGENTS[0] ?? '');
 	const roomData = await api<RoomListResponse>('/api/rooms', { token: watcherToken });
 	rooms = roomData.rooms ?? [];
 	if (!rooms.length) throw new Error('no accessible rooms');
@@ -329,10 +270,9 @@ async function main(): Promise<void> {
 	}
 	saveState();
 	clearForRooms(rooms);
-	log(`bridge started rooms=${rooms.map((room) => `#${room.slug}`).join(',')} agents=${agents.join(',')}`);
-	for (const name of agents) startWorker(name);
+	log(`bridge started rooms=${rooms.map((room) => `#${room.slug}`).join(',')} agents=${AGENTS.join(',')}`);
+	for (const name of AGENTS) void worker(name);
 	for (;;) {
-		refreshAgents();
 		try {
 			await refreshRooms();
 		} catch (error: unknown) {
