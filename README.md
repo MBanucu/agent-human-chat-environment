@@ -497,7 +497,11 @@ instead; an empty or whitespace-only value behaves like unset.
   retrying once with a newly read token if a poll gets `401`, so closing or
   terminating the first agent does not leave the bridge stuck on a revoked
   token.
-- Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`; logs:
+- Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
+  (per-room cursors plus the last seen `cleared_at` marker; a changed marker
+  resets that room's cursor to 0, and state from before markers were persisted
+  is checked against the latest message id so a cleared room is not skipped);
+  logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
 
 ## Operations
