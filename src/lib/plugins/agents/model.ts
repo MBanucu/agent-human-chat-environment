@@ -11,6 +11,7 @@ export type AgentEntryDto = {
 	username: string;
 	display_name: string;
 	spawn_kind: string | null;
+	model: string | null;
 	spawned: boolean;
 	workspace_path: string | null;
 	herdr_tab_id: string | null;
@@ -33,6 +34,7 @@ type AgentRow = {
 	username: string;
 	display_name: string;
 	kind: string | null;
+	model: string | null;
 	workspace_path: string | null;
 	herdr_tab_id: string | null;
 	herdr_pane_id: string | null;
@@ -46,7 +48,7 @@ type AgentRow = {
 
 const AGENT_SELECT = `
 	SELECT p.id AS participant_id, p.username, p.display_name,
-	       s.kind, s.workspace_path, s.herdr_tab_id, s.herdr_pane_id, s.spawned_at,
+	       s.kind, s.model, s.workspace_path, s.herdr_tab_id, s.herdr_pane_id, s.spawned_at,
 	       s.terminated_at, COALESCE(s.closed_at, c.closed_at) AS closed_at,
 	       s.spawned_by, sp.username AS spawner_username, sp.display_name AS spawner_display_name
 	FROM participants p
@@ -63,6 +65,7 @@ function toAgentEntry(row: AgentRow, freebuffSessionIds: Map<string, string>): A
 		username: row.username,
 		display_name: row.display_name,
 		spawn_kind: spawned ? row.kind : null,
+		model: spawned ? row.model : null,
 		spawned,
 		workspace_path: spawned ? row.workspace_path : null,
 		herdr_tab_id: spawned ? row.herdr_tab_id : null,
@@ -257,6 +260,7 @@ export type InsertSpawnedAgentInput = {
 	herdrTabId: string;
 	herdrPaneId: string;
 	workspacePath: string;
+	model: string | null;
 	spawnedAt: string;
 	spawnedBy: string;
 };
@@ -264,8 +268,8 @@ export type InsertSpawnedAgentInput = {
 export function insertSpawnedAgent(db: DatabaseSync, input: InsertSpawnedAgentInput): void {
 	db.prepare(
 		`INSERT INTO spawned_agents
-		 (participant_id, username, kind, herdr_tab_id, herdr_pane_id, workspace_path, spawned_at, spawned_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+		 (participant_id, username, kind, herdr_tab_id, herdr_pane_id, workspace_path, model, spawned_at, spawned_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	).run(
 		input.participantId,
 		input.username,
@@ -273,6 +277,7 @@ export function insertSpawnedAgent(db: DatabaseSync, input: InsertSpawnedAgentIn
 		input.herdrTabId,
 		input.herdrPaneId,
 		input.workspacePath,
+		input.model,
 		input.spawnedAt,
 		input.spawnedBy
 	);

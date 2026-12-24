@@ -115,6 +115,7 @@ type AgentEntry = {
 	username: string;
 	display_name: string;
 	spawn_kind: string | null;
+	model: string | null;
 	spawned: boolean;
 	workspace_path: string | null;
 	herdr_tab_id: string | null;
@@ -175,6 +176,7 @@ check(
 				typeof agent.display_name === 'string' &&
 				typeof agent.spawned === 'boolean' &&
 				(agent.spawn_kind === null || typeof agent.spawn_kind === 'string') &&
+				(agent.model === null || typeof agent.model === 'string') &&
 				(agent.workspace_path === null || typeof agent.workspace_path === 'string') &&
 				(agent.herdr_tab_id === null || typeof agent.herdr_tab_id === 'string') &&
 				(agent.herdr_pane_id === null || typeof agent.herdr_pane_id === 'string') &&
@@ -311,7 +313,8 @@ const spawnRes = await call<SpawnResponse>(humanHeaders, 'POST', `${agentsBase}/
 	username: 'not-allowed',
 	path: '/tmp/not-allowed',
 	command: 'not-allowed',
-	token: 'not-allowed'
+	token: 'not-allowed',
+	model: 'Solar Pro 4'
 });
 const spawned = spawnRes.data.agent;
 check(
@@ -322,6 +325,7 @@ check(
 		spawned?.display_name ===
 			`Freebuff ${expectedUsername.replace(/^freebuff-/, '')}` &&
 		spawned?.spawn_kind === 'freebuff' &&
+		spawned?.model === 'Solar Pro 4' &&
 		spawned?.spawned === true &&
 		typeof spawned?.participant_id === 'string' &&
 		typeof spawned?.workspace_path === 'string' &&
@@ -419,6 +423,7 @@ if (spawned) {
 		listedAfter.status === 200 &&
 			listedSpawn?.spawned === true &&
 			listedSpawn?.spawn_kind === 'freebuff' &&
+			listedSpawn?.model === 'Solar Pro 4' &&
 			listedSpawn?.workspace_path === spawned.workspace_path &&
 			listedSpawn?.herdr_tab_id === spawned.herdr_tab_id &&
 			listedSpawn?.herdr_pane_id === spawned.herdr_pane_id &&
@@ -446,7 +451,32 @@ if (spawned) {
 			!logLines.some((line) => line.includes('agent prompt')),
 		herdrLog
 	);
+	check(
+		'spawn passes a selected model to herdr agent start',
+		logLines.includes(
+			`agent start ${username} --kind freebuff --pane ${spawned.herdr_pane_id} --timeout 120000 -- --model Solar Pro 4`
+		)
+	);
 }
+
+const invalidModelSpawn = await call<ErrorResponse>(humanHeaders, 'POST', `${agentsBase}/spawn`, {
+	model: 42
+});
+const controlModelSpawn = await call<ErrorResponse>(humanHeaders, 'POST', `${agentsBase}/spawn`, {
+	model: 'Solar\nPro'
+});
+const longModelSpawn = await call<ErrorResponse>(humanHeaders, 'POST', `${agentsBase}/spawn`, {
+	model: 'x'.repeat(121)
+});
+check(
+	'spawn rejects invalid model values with invalid_model',
+	invalidModelSpawn.status === 400 &&
+		invalidModelSpawn.data.error === 'invalid_model' &&
+		controlModelSpawn.status === 400 &&
+		controlModelSpawn.data.error === 'invalid_model' &&
+		longModelSpawn.status === 400 &&
+		longModelSpawn.data.error === 'invalid_model'
+);
 
 const herdrControlFile =
 	process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_CONTROL ??
@@ -867,6 +897,7 @@ if (!spawned || !spawnedToken) {
 	resetHerdrControl();
 	const fallbackAgent = await spawnAgentForCheck('herdr pane-close fallback');
 	if (fallbackAgent) {
+		check('spawn without a model leaves model null', fallbackAgent.model === null);
 		setHerdrControl({ failTabClose: true });
 		const fallbackLogStart = herdrLogLines().length;
 		const fallbackTerminate = await call<SpawnResponse>(

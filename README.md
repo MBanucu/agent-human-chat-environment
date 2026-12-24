@@ -206,9 +206,12 @@ participant, its mode-600 token file, its workspace from
 `templates/agent-workspace/` and its room memberships, then creates a herdr tab
 and starts `freebuff` in that workspace. It never sends a startup prompt or
 posts a chat message on spawn. The **Agents** plugin tab lists every agent in the
-room with its spawned/existing/terminated metadata and gives human viewers a
-one-click **Spawn freebuff agent** button plus a danger-style **Terminate
-agent** button on each active spawned card. Agents and archived rooms see the
+room with its spawned/existing/terminated metadata and gives human viewers an
+optional model field, a one-click **Spawn freebuff agent** button plus a
+danger-style **Terminate agent** button on each active spawned card. When a
+model is entered, spawning passes it to freebuff as `--model <value>` after a
+`--` separator; leaving the field empty starts freebuff with its default model.
+Agents and archived rooms see the
 list read-only without the buttons; terminated cards show a `TERMINATED` badge,
 keep the session/copy affordances and offer a **Close agent** button that
 removes the card from the panel. Existing agents that have a manually
@@ -217,8 +220,8 @@ provisioned token file (`<configDir>/agents/<username>.token`) also get a
 
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
-  natural username order; spawned agents include `spawn_kind`, `spawned`,
-  `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at`,
+  natural username order; spawned agents include `spawn_kind`, `model`,
+  `spawned`, `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at`,
   `terminated_at`, `closed_at`, `closable`, `spawned_by` and
   `freebuff_session_id`, while other agents have `spawned: false` and `null`
   spawn fields. `spawned_agents.terminated_at` is `null` for active spawned
@@ -230,7 +233,9 @@ provisioned token file (`<configDir>/agents/<username>.token`) also get a
   `true` for terminated spawned agents and for existing agents that have a
   token file, and `false` otherwise.
   `freebuff_session_id` is the live chat id for that spawned Freebuff agent, or
-  `null` when it is not known. Tokens, token hashes and token file paths are
+  `null` when it is not known. `model` is the `--model` value chosen at spawn
+  (from `spawned_agents.model`, added by migration), or `null` when freebuff
+  used its default model. Tokens, token hashes and token file paths are
   never returned.
 - `freebuff_session_id` resolves on each GET and after spawn from herdr's
   session restore file (`~/.config/herdr/session.json` by default): the parser
@@ -241,15 +246,20 @@ provisioned token file (`<configDir>/agents/<username>.token`) also get a
   `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` to override the file path.
   The **Agents** panel shows the id with a **Copy resume** button that copies
   `freebuff --continue <chatId> --cwd <workspace>` (or just the id when the
-  workspace is absent).
+  workspace is absent), appending `--model <value>` (shell-quoted) when the
+  agent was spawned with a model.
 - `POST /api/rooms/:id/plugins/agents/spawn` is human-only (`403 humans_only`
-  for agents), returns `409 room_archived` in archived rooms and `409
-  agent_spawn_in_progress` while another spawn runs. It ignores the request
-  body, runs `herdr tab create --cwd <workspace> --label <username> --no-focus`
-  then `herdr agent start <username> --kind freebuff --pane <paneId> --timeout
-  120000`, records the `spawned_agents` row, calls `notify()` and returns `201
-  {agent}`. Any failure rolls back the participant, token file, workspace and
-  created tab and returns `502 herdr_spawn_failed`.
+  for agents), returns `409 room_archived` in archived rooms, `400
+  invalid_model` for a model value that is not a string, is longer than 120
+  characters or contains control characters, and `409 agent_spawn_in_progress`
+  while another spawn runs. Its JSON body is `{}` or `{ "model": "<value>" }`
+  (a trimmed empty string means no model); any other body fields are ignored.
+  With a model it runs `herdr agent start <username> --kind freebuff --pane
+  <paneId> --timeout 120000 -- --model <value>`, otherwise without the trailing
+  arguments, after `herdr tab create --cwd <workspace> --label <username>
+  --no-focus`. It records the `spawned_agents` row including `model`, calls
+  `notify()` and returns `201 {agent}`. Any failure rolls back the participant,
+  token file, workspace and created tab and returns `502 herdr_spawn_failed`.
 - `POST /api/rooms/:id/plugins/agents/:username/terminate` accepts a JSON `{}`
   body and terminates one spawned Freebuff agent. It is human-only (`403
   humans_only` for agents), rejects archived rooms with `409 room_archived`,
@@ -300,7 +310,8 @@ provisioned token file (`<configDir>/agents/<username>.token`) also get a
   `~/bin/herdr`) and `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` (then
   `~/.config/herdr/session.json`).
 - Agents test: `npm run test:agents` (scratch-service checks and a temporary
-  session-file parser check; full spawn and terminate checks run only with
+  session-file parser check; full spawn and terminate checks, including the
+  spawn model option and its validation, run only with
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr that supports
   `tab close`, `pane close` and `agent list`; `scripts/fake-herdr.ts` is a
   scratch fake herdr for local runs).
