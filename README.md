@@ -213,9 +213,21 @@ read-only without the button.
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
   natural username order; spawned agents include `spawn_kind`, `spawned`,
-  `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at` and
-  `spawned_by`, while other agents have `spawned: false` and `null` spawn fields.
+  `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at`,
+  `spawned_by` and `freebuff_session_id`, while other agents have
+  `spawned: false` and `null` spawn fields. `freebuff_session_id` is the live
+  chat id for that spawned Freebuff agent, or `null` when it is not known.
   Tokens, token hashes and token file paths are never returned.
+- `freebuff_session_id` resolves on each GET and after spawn from herdr's
+  session restore file (`~/.config/herdr/session.json` by default): the parser
+  walks the workspace/tab/pane objects and maps each `agent_name` to the chat
+  id after `--continue` in its freebuff `agent_resume.argv` (`--continue <id>`
+  or `--continue=<id>`). It returns `null` when the file is missing, malformed
+  or has no matching entry. Set
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` to override the file path.
+  The **Agents** panel shows the id with a **Copy resume** button that copies
+  `freebuff --continue <chatId> --cwd <workspace>` (or just the id when the
+  workspace is absent).
 - `POST /api/rooms/:id/plugins/agents/spawn` is human-only (`403 humans_only`
   for agents), returns `409 room_archived` in archived rooms and `409
   agent_spawn_in_progress` while another spawn runs. It ignores the request
@@ -227,12 +239,13 @@ read-only without the button.
 - Configuration overrides: `AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR`,
-  `AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR` and
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_BIN` (then `HERDR_BIN`, then
-  `~/bin/herdr`).
-- Agents test: `npm run test:agents` (scratch-service checks; full spawn checks
-  run only with `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake
-  herdr).
+  `~/bin/herdr`) and `AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE` (then
+  `~/.config/herdr/session.json`).
+- Agents test: `npm run test:agents` (scratch-service checks and a temporary
+  session-file parser check; full spawn checks run only with
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr).
 
 ### Herdr monitor (plugin)
 

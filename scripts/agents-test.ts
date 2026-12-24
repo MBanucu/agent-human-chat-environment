@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Automated agents-plugin test for agent-human-chat-environment. Run against a scratch service.
 // Full spawn checks require AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1 and a fake herdr.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readFreebuffSessionIds } from '../src/lib/server/agent-provisioning.ts';
 import { parseEnvFile, resolveConfigDir, type Room } from './lib/common.ts';
 
 const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
@@ -22,6 +23,68 @@ let failed = false;
 function check(name: string, ok: boolean, detail = ''): void {
 	console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
 	if (!ok) failed = true;
+}
+
+const parserDir = mkdtempSync(join(tmpdir(), 'agents-session-'));
+try {
+	const fixturePath = join(parserDir, 'session.json');
+	writeFileSync(
+		fixturePath,
+		JSON.stringify({
+			workspaces: [
+				{
+					tabs: [
+						{
+							panes: {
+								pane1: {
+									agent_name: 'freebuff-3',
+									managed_agent_kind: 'freebuff',
+									agent_resume: {
+										source: 'freebuff',
+										agent: 'freebuff',
+										argv: ['freebuff', '--continue', '2026-12-24T00-59-25.469Z', '--cwd', '/tmp/freebuff-3']
+									}
+								},
+								pane2: {
+									agent_name: 'freebuff-4',
+									agent_resume: {
+										source: 'freebuff',
+										argv: ['freebuff', '--continue=chat-4', '--cwd', '/tmp/freebuff-4']
+									}
+								},
+								pane3: {
+									agent_name: 'hermes-1',
+									agent_resume: { source: 'hermes', agent: 'hermes', argv: ['hermes', '--continue', 'other'] }
+								},
+								pane4: {
+									agent_name: 'freebuff-5',
+									agent_resume: { source: 'freebuff', argv: ['freebuff', '--continue'] }
+								}
+							}
+						}
+					]
+				}
+			],
+			weird: [{ agent_name: 42, agent_resume: 'nope' }, null]
+		})
+	);
+	const ids = readFreebuffSessionIds(fixturePath);
+	check(
+		'session parser reads nested freebuff --continue ids',
+		ids.get('freebuff-3') === '2026-12-24T00-59-25.469Z' &&
+			ids.get('freebuff-4') === 'chat-4' &&
+			!ids.has('hermes-1') &&
+			!ids.has('freebuff-5')
+	);
+	const malformedPath = join(parserDir, 'malformed.json');
+	writeFileSync(malformedPath, '{not json');
+	check(
+		'session parser tolerates malformed and missing files',
+		readFreebuffSessionIds(malformedPath).size === 0 &&
+			readFreebuffSessionIds(join(parserDir, 'missing.json')).size === 0
+	);
+} finally {
+	rmSync(parserDir, { recursive: true, force: true });
 }
 
 type CallResult<T> = { status: number; ok: boolean; data: T };
@@ -57,6 +120,7 @@ type AgentEntry = {
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
 	spawned_by: SpawnedBy | null;
+	freebuff_session_id: string | null;
 };
 type AgentsResponse = { room_id?: string; agents?: AgentEntry[]; error?: string };
 type SpawnResponse = { agent?: AgentEntry; error?: string };
@@ -111,6 +175,9 @@ check(
 				(agent.herdr_tab_id === null || typeof agent.herdr_tab_id === 'string') &&
 				(agent.herdr_pane_id === null || typeof agent.herdr_pane_id === 'string') &&
 				(agent.spawned_at === null || typeof agent.spawned_at === 'string') &&
+				(agent.freebuff_session_id === null ||
+					(typeof agent.freebuff_session_id === 'string' &&
+						agent.freebuff_session_id.length > 0)) &&
 				(agent.spawned_by === null ||
 					(typeof agent.spawned_by.participant_id === 'string' &&
 						typeof agent.spawned_by.username === 'string' &&
@@ -254,6 +321,9 @@ check(
 		typeof spawned?.herdr_tab_id === 'string' &&
 		typeof spawned?.herdr_pane_id === 'string' &&
 		typeof spawned?.spawned_at === 'string' &&
+		(spawned?.freebuff_session_id === null ||
+			(typeof spawned?.freebuff_session_id === 'string' &&
+				spawned.freebuff_session_id.length > 0)) &&
 		spawned?.spawned_by?.username === humanUsername,
 	spawned?.username ?? `status ${spawnRes.status}`
 );
@@ -342,8 +412,20 @@ if (spawned) {
 			listedSpawn?.workspace_path === spawned.workspace_path &&
 			listedSpawn?.herdr_tab_id === spawned.herdr_tab_id &&
 			listedSpawn?.herdr_pane_id === spawned.herdr_pane_id &&
+			listedSpawn?.freebuff_session_id === spawned.freebuff_session_id &&
 			listedSpawn?.spawned_by?.username === humanUsername
 	);
+
+	const sessionFile = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_HERDR_SESSION_FILE;
+	if (sessionFile) {
+		const expectedSessionId = readFreebuffSessionIds(sessionFile).get(username) ?? null;
+		check(
+			'spawn response and list use the fake herdr session file id',
+			spawned.freebuff_session_id === expectedSessionId &&
+				listedSpawn?.freebuff_session_id === expectedSessionId,
+			expectedSessionId ?? 'none'
+		);
+	}
 
 	const logLines = existsSync(herdrLog) ? readFileSync(herdrLog, 'utf8').split('\n') : [];
 	check(

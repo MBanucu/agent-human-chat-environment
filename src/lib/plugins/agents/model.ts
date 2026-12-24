@@ -17,6 +17,7 @@ export type AgentEntryDto = {
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
 	spawned_by: SpawnedBySummary | null;
+	freebuff_session_id: string | null;
 };
 
 export type RoomAgentsDto = {
@@ -48,7 +49,7 @@ const AGENT_SELECT = `
 	WHERE p.kind = 'agent'
 `;
 
-function toAgentEntry(row: AgentRow): AgentEntryDto {
+function toAgentEntry(row: AgentRow, freebuffSessionIds: Map<string, string>): AgentEntryDto {
 	const spawned = row.kind !== null;
 	return {
 		participant_id: row.participant_id,
@@ -67,7 +68,8 @@ function toAgentEntry(row: AgentRow): AgentEntryDto {
 						username: row.spawner_username,
 						display_name: row.spawner_display_name ?? row.spawner_username
 					}
-				: null
+				: null,
+		freebuff_session_id: spawned ? (freebuffSessionIds.get(row.username) ?? null) : null
 	};
 }
 
@@ -105,19 +107,27 @@ function compareUsernames(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export function listAgents(db: DatabaseSync, roomId: string): RoomAgentsDto {
+export function listAgents(
+	db: DatabaseSync,
+	roomId: string,
+	freebuffSessionIds: Map<string, string>
+): RoomAgentsDto {
 	const rows = db.prepare(AGENT_SELECT).all() as unknown as AgentRow[];
 	const agents = rows
-		.map(toAgentEntry)
+		.map((row) => toAgentEntry(row, freebuffSessionIds))
 		.sort((left, right) => compareUsernames(left.username, right.username));
 	return { room_id: roomId, agents };
 }
 
-export function getAgentEntry(db: DatabaseSync, participantId: string): AgentEntryDto | null {
+export function getAgentEntry(
+	db: DatabaseSync,
+	participantId: string,
+	freebuffSessionIds: Map<string, string>
+): AgentEntryDto | null {
 	const row = db
 		.prepare(`${AGENT_SELECT} AND p.id = ?`)
 		.get(participantId) as unknown as AgentRow | undefined;
-	return row ? toAgentEntry(row) : null;
+	return row ? toAgentEntry(row, freebuffSessionIds) : null;
 }
 
 export type InsertSpawnedAgentInput = {
