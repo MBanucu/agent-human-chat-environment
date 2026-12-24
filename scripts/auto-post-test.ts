@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+// Deterministic check for automatic posting of freebuff session final answers.
+// Runs chat-bridge.ts against a local HTTP stub, fake herdr and a scratch freebuff chat directory.
+// Uses only temporary files and never touches the live service, DB, herdr, tokens or real sessions.
+import { spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sleep } from './lib/common.ts';
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const bridgePath = join(scriptDir, 'chat-bridge.ts');
+const fakeHerdrPath = join(scriptDir, 'fake-herdr.ts');
+const agentName = 'freebuff-1';
+const agentToken = 'test-token-freebuff-1';
+
+let failed = false;
+function check(name: string, ok: boolean, detail = ''): void {
+	console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+	if (!ok) failed = true;
+}
+
+async function waitFor(
+	predicate: () => boolean,
+	timeoutMs: number,
+	label: string
+): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (predicate()) return true;
+		await sleep(50);
+	}
+	console.log(`TIMEOUT ${label}`);
+	return false;
+}
+
+const root = mkdtempSync(join(tmpdir(), 'bridge-auto-post-'));
+const configDir = join(root, 'config');
+const tokenDir = join(configDir, 'agents');
+const stateFile = join(root, 'bridge-state.json');
+const herdrLog = join(root, 'fake-herdr.log');
+const herdrControl = join(root, 'fake-herdr-control.json');
+const herdrState = join(root, 'fake-herdr-state.json');
+const herdrBin = join(root, 'herdr');
+const workspaceDir = join(root, 'workspace', agentName);
+const projectsDir = join(root, 'projects');
+const sessionDir = join(projectsDir, agentName, 'chats', 'session-1');
+const sessionMessagesFile = join(sessionDir, 'chat-messages.json');
+
+mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+writeFileSync(join(tokenDir, `${agentName}.token`), `${agentToken}\n`, { mode: 0o600 });
+writeFileSync(
+	herdrBin,
+	`#!/bin/sh\nexec "${process.execPath}" "${fakeHerdrPath}" "$@"\n`,
+	{ mode: 0o755 }
+);
+chmodSync(herdrBin, 0o755);
+writeFileSync(
+	herdrState,
+	JSON.stringify({
+		nextTab: 2,
+		nextPane: 2,
+		tabs: { 'tab-1': { username: agentName, paneId: 'pane-1', cwd: workspaceDir } },
+		agents: [
+			{
+				name: agentName,
+				tabId: 'tab-1',
+				paneId: 'pane-1',
+				cwd: workspaceDir,
+				status: 'idle'
+			}
+		]
+	}),
+	{ mode: 0o600 }
+);
+
+type StubMessage = {
+	id: number;
+	room_id: string;
+	body: string;
+	created_at: string;
+	author: { id: string; username: string; display_name: string; kind: 'human' | 'agent' };
+};
+
+const room = {
+	id: 'room-auto-post-test',
+	slug: 'general',
+	name: 'General',
+	cleared_at: null as string | null,
+	archived_at: null as string | null
+};
+const messages: StubMessage[] = [];
+const unreadByAgent = new Set<number>();
+let nextMessageId = 1;
+let lockCalls = 0;
+let ackCalls = 0;
+let autoPostMessages = 0;
+
+const chatMessages: unknown[] = [
+	{
+		id: 'ai-old',
+		variant: 'ai',
+		content: '',
+		isComplete: true,
+		blocks: [{ type: 'text', textType: 'text', content: 'old answer' }]
+	}
+];
+writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+
+function addMessage(author: 'michael' | typeof agentName, body: string): StubMessage {
+	const message: StubMessage = {
+		id: nextMessageId,
+		room_id: room.id,
+		body,
+		created_at: new Date().toISOString(),
+		author:
+			author === 'michael'
+				? { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
+				: { id: 'p-agent-1', username: agentName, display_name: 'Freebuff 1', kind: 'agent' }
+	};
+	nextMessageId += 1;
+	messages.push(message);
+	if (author === 'michael') unreadByAgent.add(message.id);
+	return message;
+}
+
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
+	response.writeHead(status, { 'content-type': 'application/json' });
+	response.end(JSON.stringify(body));
+}
+
+function handleRequest(request: IncomingMessage, response: ServerResponse): void {
+	const auth = request.headers.authorization ?? '';
+	const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+	if (token !== agentToken) {
+		sendJson(response, 401, { error: 'unauthorized' });
+		return;
+	}
+	const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+	const path = url.pathname;
+	if (path === '/api/rooms') {
+		sendJson(response, 200, { rooms: [room] });
+		return;
+	}
+	if (path === `/api/rooms/${room.id}/messages` && request.method === 'GET') {
+		const after = Number(url.searchParams.get('after') ?? '0');
+		sendJson(response, 200, { messages: messages.filter((message) => message.id > after) });
+		return;
+	}
+	if (path === `/api/rooms/${room.id}/lock` && request.method === 'POST') {
+		lockCalls += 1;
+		let body = '';
+		request.on('data', (chunk: Buffer) => {
+			body += chunk.toString('utf8');
+		});
+		request.on('end', () => {
+			const parsed: unknown = JSON.parse(body || '{}');
+			const text =
+				parsed && typeof parsed === 'object' && 'body' in parsed ? parsed.body : undefined;
+			if (typeof text !== 'string' || !text.trim() || text.length > 8000) {
+				sendJson(response, 400, { error: 'body must be 1-8000 characters' });
+				return;
+			}
+			const unread = messages.filter((message) => unreadByAgent.has(message.id));
+			if (unread.length > 0) {
+				sendJson(response, 200, {
+					acquired: true,
+					posted: false,
+					message: null,
+					lock: {
+						room_id: room.id,
+						holder: { id: 'p-agent-1', username: agentName, display_name: 'Freebuff 1' },
+						acquired_at: new Date().toISOString(),
+						expires_at: new Date(Date.now() + 10000).toISOString()
+					},
+					unread,
+					ttl_seconds: 10
+				});
+				return;
+			}
+			const posted = addMessage(agentName, text);
+			autoPostMessages += 1;
+			unreadByAgent.delete(posted.id);
+			sendJson(response, 201, {
+				acquired: true,
+				posted: true,
+				duplicate: false,
+				message: posted,
+				lock: null,
+				unread: [],
+				ttl_seconds: 10
+			});
+		});
+		return;
+	}
+	if (path === `/api/rooms/${room.id}/acks` && request.method === 'POST') {
+		ackCalls += 1;
+		let body = '';
+		request.on('data', (chunk: Buffer) => {
+			body += chunk.toString('utf8');
+		});
+		request.on('end', () => {
+			const parsed: unknown = JSON.parse(body || '{}');
+			const rawIds =
+				parsed && typeof parsed === 'object' && 'message_ids' in parsed
+					? parsed.message_ids
+					: [];
+			const ids = Array.isArray(rawIds)
+				? rawIds.filter((id): id is number => typeof id === 'number')
+				: [];
+			for (const id of ids) unreadByAgent.delete(id);
+			sendJson(response, 200, {
+				acknowledged: ids,
+				count: ids.length,
+				unread_count: unreadByAgent.size
+			});
+		});
+		return;
+	}
+	sendJson(response, 404, { error: 'not_found' });
+}
+
+const server = createServer(handleRequest);
+await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+const address = server.address();
+if (!address || typeof address === 'string') throw new Error('stub server did not bind a port');
+const base = `http://127.0.0.1:${address.port}`;
+
+const bridgeEnv: NodeJS.ProcessEnv = {
+	...process.env,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_URL: base,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR: configDir,
+	CHAT_BRIDGE_STATE: stateFile,
+	CHAT_BRIDGE_POLL_MS: '100',
+	CHAT_BRIDGE_SESSION_POLL_MS: '100',
+	CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS: '5000',
+	CHAT_BRIDGE_RESET_TIMEOUT_MS: '2000',
+	FREEBUFF_PROJECTS_DIR: projectsDir,
+	HERDR_BIN: herdrBin,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_LOG: herdrLog,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_CONTROL: herdrControl,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_STATE: herdrState
+};
+delete bridgeEnv.CHAT_BRIDGE_AGENTS;
+
+let child: ChildProcess | null = null;
+let stdout = '';
+let stderr = '';
+
+function promptLines(): string[] {
+	if (!existsSync(herdrLog)) return [];
+	return readFileSync(herdrLog, 'utf8')
+		.split('\n')
+		.filter((line) => line.startsWith('agent prompt '));
+}
+
+function writeAssistantMessage(id: string, blocks: unknown[]): void {
+	chatMessages.push({ id, variant: 'ai', content: '', isComplete: true, blocks });
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+}
+
+try {
+	child = spawn(process.execPath, [bridgePath], {
+		env: bridgeEnv,
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+	child.stdout?.on('data', (chunk: Buffer) => {
+		stdout += String(chunk);
+	});
+	child.stderr?.on('data', (chunk: Buffer) => {
+		stderr += String(chunk);
+	});
+	child.on('error', (error) => {
+		stderr += `${error.message}\n`;
+	});
+
+	const started = await waitFor(
+		() => stdout.includes('bridge started'),
+		10000,
+		'bridge startup'
+	);
+	check('bridge starts against the local stub and fake herdr', started, started ? '' : stdout || stderr);
+	if (!started) throw new Error('bridge did not start');
+
+	addMessage('michael', 'Please answer automatically');
+	const prompted = await waitFor(() => promptLines().length >= 1, 5000, 'first prompt');
+	check('bridge prompts the agent for the new room message', prompted, promptLines().join('; '));
+
+	writeAssistantMessage('ai-new-1', [
+		{ type: 'text', textType: 'reasoning', content: 'planning' },
+		{ type: 'text', textType: 'text', content: 'intermediate working note' },
+		{ type: 'tool', content: '' },
+		{ type: 'text', textType: 'reasoning', content: 'done' },
+		{ type: 'text', textType: 'text', content: 'Final automatic answer' }
+	]);
+
+	const posted = await waitFor(
+		() => messages.some((message) => message.author.username === agentName),
+		5000,
+		'auto-posted transcript answer'
+	);
+	const autoPost = messages.find((message) => message.author.username === agentName);
+	check(
+		'bridge posts the final text after the last tool block from the freebuff session',
+		posted && autoPost?.body === 'Final automatic answer',
+		autoPost?.body ?? 'no message'
+	);
+	check(
+		'auto-post acknowledges unread messages and retries the room lock',
+		lockCalls >= 2 && ackCalls === 1,
+		`locks=${lockCalls} acks=${ackCalls}`
+	);
+
+	addMessage('michael', 'Second question');
+	const secondPrompted = await waitFor(
+		() => promptLines().length >= 2,
+		5000,
+		'second prompt'
+	);
+	check('bridge prompts again for a later message', secondPrompted);
+
+	const toolReplyId = nextMessageId;
+	addMessage(agentName, 'Tool posted answer');
+	unreadByAgent.delete(toolReplyId);
+	writeAssistantMessage('ai-new-2', [
+		{ type: 'text', textType: 'text', content: 'Tool posted answer' }
+	]);
+
+	const skipped = await waitFor(
+		() => stdout.includes('skipped auto-post for freebuff-1 in #general: agent already replied'),
+		5000,
+		'dedupe skip after tool reply'
+	);
+	const agentMessages = messages.filter((message) => message.author.username === agentName);
+	check(
+		'bridge skips auto-post when the agent already posted via the chat tool',
+		skipped && autoPostMessages === 1 && agentMessages.length === 2,
+		`auto posts=${autoPostMessages} agent messages=${agentMessages.length} bodies=${JSON.stringify(agentMessages.map((m) => m.body))}`
+	);
+
+	const output = `${stdout}\n${stderr}`;
+	check(
+		'bridge output does not contain token contents',
+		!output.includes(agentToken)
+	);
+} finally {
+	if (child) {
+		if (child.exitCode === null) {
+			child.kill('SIGTERM');
+			await Promise.race([
+				new Promise<void>((resolve) => child?.once('exit', () => resolve())),
+				sleep(2000)
+			]);
+			if (child.exitCode === null) child.kill('SIGKILL');
+		}
+	}
+	await new Promise<void>((resolve) => server.close(() => resolve()));
+	rmSync(root, { recursive: true, force: true });
+}
+
+if (failed) {
+	console.error('Auto-post check failed.');
+	process.exit(1);
+}
+console.log('All auto-post checks passed.');
