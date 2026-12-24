@@ -30,6 +30,8 @@
 		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/lock-queue-test.ts"
 	},
 	"devDependencies": {
+		"@commitlint/cli": "^21.3.0",
+		"@commitlint/config-conventional": "^21.3.0",
 		"@eslint/js": "^10.0.1",
 		"@sveltejs/adapter-node": "^6.0.8",
 		"@sveltejs/kit": "^3.7.0",
