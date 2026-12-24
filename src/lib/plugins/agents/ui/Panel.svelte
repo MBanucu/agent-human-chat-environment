@@ -20,6 +20,7 @@
 		herdr_pane_id: string | null;
 		spawned_at: string | null;
 		spawned_by: SpawnedBySummary | null;
+		freebuff_session_id: string | null;
 	};
 
 	const isHuman = $derived(participant.kind === 'human');
@@ -30,6 +31,8 @@
 	let spawning = $state(false);
 	let spawnError = $state('');
 	let spawnNotice = $state('');
+	let copyNotice = $state<{ id: string; text: string }>({ id: '', text: '' });
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	let loadSeq = 0;
 	let lastRoomId: string | null = null;
 
@@ -118,6 +121,23 @@
 		}
 	}
 
+	async function copyResume(agent: AgentEntry): Promise<void> {
+		if (!agent.freebuff_session_id) return;
+		const command = agent.workspace_path
+			? `freebuff --continue ${agent.freebuff_session_id} --cwd ${agent.workspace_path}`
+			: agent.freebuff_session_id;
+		try {
+			await navigator.clipboard.writeText(command);
+			copyNotice = { id: agent.participant_id, text: 'Copied' };
+		} catch {
+			copyNotice = { id: agent.participant_id, text: 'Copy failed' };
+		}
+		if (copyTimer) clearTimeout(copyTimer);
+		copyTimer = setTimeout(() => {
+			copyNotice = { id: '', text: '' };
+		}, 1800);
+	}
+
 	function formatTime(value: string | null): string {
 		if (!value) return '';
 		const date = new Date(value);
@@ -196,6 +216,23 @@
 							<div class="agent-meta-row">
 								<dt>Workspace</dt>
 								<dd class="agent-path">{agent.workspace_path}</dd>
+							</div>
+						{/if}
+						{#if agent.freebuff_session_id}
+							<div class="agent-meta-row">
+								<dt>Freebuff session</dt>
+								<dd class="agent-session">
+									<code class="agent-session-id">{agent.freebuff_session_id}</code>
+									<button
+										type="button"
+										class="agent-copy"
+										onclick={() => void copyResume(agent)}
+									>
+										{copyNotice.id === agent.participant_id
+											? copyNotice.text
+											: 'Copy resume'}
+									</button>
+								</dd>
 							</div>
 						{/if}
 						{#if agent.herdr_tab_id || agent.herdr_pane_id}
@@ -411,6 +448,38 @@
 		overflow-wrap: anywhere;
 		white-space: normal;
 		word-break: break-word;
+	}
+
+	.agent-meta-row dd.agent-session {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.3rem;
+		overflow-wrap: anywhere;
+		white-space: normal;
+		word-break: break-word;
+		user-select: text;
+	}
+
+	.agent-session-id {
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		user-select: all;
+	}
+
+	.agent-copy {
+		flex-shrink: 0;
+		font-size: 0.6rem;
+		padding: 0.08rem 0.34rem;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.agent-copy:hover,
+	.agent-copy:focus-visible {
+		background: rgba(88, 166, 255, 0.16);
 	}
 
 	@media (max-height: 640px) {
