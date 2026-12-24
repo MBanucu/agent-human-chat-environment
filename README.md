@@ -209,17 +209,21 @@ posts a chat message on spawn. The **Agents** plugin tab lists every agent in th
 room with its spawned/existing/terminated metadata and gives human viewers a
 one-click **Spawn freebuff agent** button plus a danger-style **Terminate
 agent** button on each active spawned card. Agents and archived rooms see the
-list read-only without the buttons; terminated cards show a `TERMINATED` badge
-and keep the session/copy affordances.
+list read-only without the buttons; terminated cards show a `TERMINATED` badge,
+keep the session/copy affordances and offer a **Close agent** button that
+removes the card from the panel.
 
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
   natural username order; spawned agents include `spawn_kind`, `spawned`,
   `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at`,
-  `terminated_at`, `spawned_by` and `freebuff_session_id`, while other agents
-  have `spawned: false` and `null` spawn fields. `spawned_agents.terminated_at`
-  is `null` for active spawned agents and an ISO timestamp after termination;
-  the migration adds the nullable column safely to existing tables.
+  `terminated_at`, `closed_at`, `spawned_by` and `freebuff_session_id`,
+  while other agents have `spawned: false` and `null` spawn fields.
+  `spawned_agents.terminated_at` is `null` for active spawned agents and an ISO
+  timestamp after termination; the migration adds that nullable column safely
+  to existing tables. `spawned_agents.closed_at` is `null` until a human closes
+  a terminated agent (the migration adds it too), and closed agents are left
+  out of the list.
   `freebuff_session_id` is the live chat id for that spawned Freebuff agent, or
   `null` when it is not known. Tokens, token hashes and token file paths are
   never returned.
@@ -266,6 +270,17 @@ and keep the session/copy affordances.
   token-file discovery drops that agent's worker and stops sending it prompts.
   After termination the agent stays listed by `GET` with `terminated_at` set,
   and its old token no longer authenticates API calls.
+- `POST /api/rooms/:id/plugins/agents/:username/close` accepts a JSON `{}`
+  body and hides one terminated spawned agent from the Agents panel. It is
+  human-only (`403 humans_only` for agents), rejects archived rooms with `409
+  room_archived`, returns `404 agent_not_found` for an unknown or non-agent
+  username, `409 agent_not_spawned` for an agent with no `spawned_agents` row
+  and `409 agent_not_terminated` for an active spawned agent. It sets
+  `spawned_agents.closed_at` to an ISO timestamp, calls `notify()` and returns
+  `200 {agent}` with the updated DTO; repeating it returns the same `closed_at`
+  without changes. Closing runs no herdr commands and keeps the participant,
+  memberships, messages and workspace directory intact; the agent's panel card
+  offers a **Close agent** button after termination.
 - Configuration overrides: `AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR`,
@@ -458,7 +473,7 @@ instead; an empty or whitespace-only value behaves like unset.
   human-only toggling, validation, SSE `plugins` invalidation,
   `403 plugin_disabled` enforcement, data preservation and re-enable behavior).
 - Agents test: `npm run test:agents` (checks the agents plugin list and auth
-  rules, plus opt-in full spawn and terminate checks via
+  rules, plus opt-in full spawn, terminate and close checks via
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR=1` against a fake herdr; when the
   opt-in variable is unset it prints SKIP and does not spawn or terminate
   anything).

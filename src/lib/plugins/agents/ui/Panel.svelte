@@ -20,6 +20,7 @@
 		herdr_pane_id: string | null;
 		spawned_at: string | null;
 		terminated_at: string | null;
+		closed_at: string | null;
 		spawned_by: SpawnedBySummary | null;
 		freebuff_session_id: string | null;
 	};
@@ -35,6 +36,9 @@
 	let terminatingId = $state('');
 	let terminateError = $state<{ id: string; text: string }>({ id: '', text: '' });
 	let terminateNotice = $state('');
+	let closingId = $state('');
+	let closeError = $state<{ id: string; text: string }>({ id: '', text: '' });
+	let closeNotice = $state('');
 	let copyNotice = $state<{ id: string; text: string }>({ id: '', text: '' });
 	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	let loadSeq = 0;
@@ -176,6 +180,55 @@
 		}
 	}
 
+	function closeErrorMessage(code: string | undefined): string {
+		switch (code) {
+			case 'room_archived':
+				return 'This room is archived, so it cannot close an agent.';
+			case 'agent_not_found':
+				return 'This agent no longer exists.';
+			case 'agent_not_spawned':
+				return 'This agent was not spawned by the plugin, so it cannot be closed here.';
+			case 'agent_not_terminated':
+				return 'Terminate the agent before closing it.';
+			case 'humans_only':
+				return 'Only human viewers can close agents.';
+			default:
+				return 'Could not close the agent. Try again.';
+		}
+	}
+
+	async function closeAgent(agent: AgentEntry): Promise<void> {
+		if (!isHuman || roomArchived || closingId) return;
+		if (!agent.spawned || !agent.terminated_at) return;
+		closingId = agent.participant_id;
+		closeError = { id: '', text: '' };
+		closeNotice = '';
+		try {
+			const response = await fetch(
+				`/api/rooms/${encodeURIComponent(roomId)}/plugins/agents/${encodeURIComponent(agent.username)}/close`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: '{}'
+				}
+			);
+			const data = (await response.json().catch(() => ({}))) as {
+				agent?: AgentEntry;
+				error?: string;
+			};
+			if (!response.ok) {
+				closeError = { id: agent.participant_id, text: closeErrorMessage(data.error) };
+				return;
+			}
+			closeNotice = `Closed ${agent.display_name || agent.username}.`;
+			await loadAgents();
+		} catch {
+			closeError = { id: agent.participant_id, text: closeErrorMessage(undefined) };
+		} finally {
+			if (closingId === agent.participant_id) closingId = '';
+		}
+	}
+
 	async function copyResume(agent: AgentEntry): Promise<void> {
 		if (!agent.freebuff_session_id) return;
 		const command = agent.workspace_path
@@ -206,7 +259,8 @@
 		<h2 class="agents-title">Agents</h2>
 		<p class="muted small agents-intro">
 			Spawning starts a new read-only-managed freebuff participant and a herdr pane. Terminating
-			closes its herdr tab and revokes its token. Watch agents below in the Herdr monitor tab.
+			closes its herdr tab and revokes its token. Closing removes a terminated agent from this
+			list. Watch agents below in the Herdr monitor tab.
 		</p>
 	</div>
 
@@ -241,6 +295,9 @@
 		{/if}
 		{#if terminateNotice}
 			<p class="agents-success small agents-notice">{terminateNotice}</p>
+		{/if}
+		{#if closeNotice}
+			<p class="agents-success small agents-notice">{closeNotice}</p>
 		{/if}
 	</div>
 
@@ -339,9 +396,23 @@
 								{terminatingId === agent.participant_id ? 'Terminating…' : 'Terminate agent'}
 							</button>
 						</div>
+					{:else if isHuman && !roomArchived && agent.terminated_at}
+						<div class="agent-actions">
+							<button
+								type="button"
+								class="agent-close"
+								onclick={() => void closeAgent(agent)}
+								disabled={closingId === agent.participant_id}
+							>
+								{closingId === agent.participant_id ? 'Closing…' : 'Close agent'}
+							</button>
+						</div>
 					{/if}
 					{#if terminateError.id === agent.participant_id}
 						<p class="error small agents-notice">{terminateError.text}</p>
+					{/if}
+					{#if closeError.id === agent.participant_id}
+						<p class="error small agents-notice">{closeError.text}</p>
 					{/if}
 				</article>
 			{/each}
@@ -522,6 +593,26 @@
 	}
 
 	.agent-terminate:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+
+	.agent-close {
+		font-size: 0.66rem;
+		padding: 0.22rem 0.45rem;
+		border-radius: 7px;
+		border: 1px solid var(--border);
+		background: transparent;
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.agent-close:hover:not(:disabled),
+	.agent-close:focus-visible {
+		background: rgba(88, 166, 255, 0.16);
+	}
+
+	.agent-close:disabled {
 		opacity: 0.55;
 		cursor: default;
 	}
