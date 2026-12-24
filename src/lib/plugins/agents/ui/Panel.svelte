@@ -21,6 +21,7 @@
 		spawned_at: string | null;
 		terminated_at: string | null;
 		closed_at: string | null;
+		closable: boolean;
 		spawned_by: SpawnedBySummary | null;
 		freebuff_session_id: string | null;
 	};
@@ -190,6 +191,10 @@
 				return 'This agent was not spawned by the plugin, so it cannot be closed here.';
 			case 'agent_not_terminated':
 				return 'Terminate the agent before closing it.';
+			case 'agent_not_closable':
+				return 'This existing agent has no token file, so it can only be closed after manual provisioning.';
+			case 'agent_close_failed':
+				return 'Could not close the agent. Try again.';
 			case 'humans_only':
 				return 'Only human viewers can close agents.';
 			default:
@@ -199,7 +204,7 @@
 
 	async function closeAgent(agent: AgentEntry): Promise<void> {
 		if (!isHuman || roomArchived || closingId) return;
-		if (!agent.spawned || !agent.terminated_at) return;
+		if (!agent.closable) return;
 		closingId = agent.participant_id;
 		closeError = { id: '', text: '' };
 		closeNotice = '';
@@ -259,8 +264,8 @@
 		<h2 class="agents-title">Agents</h2>
 		<p class="muted small agents-intro">
 			Spawning starts a new read-only-managed freebuff participant and a herdr pane. Terminating
-			closes its herdr tab and revokes its token. Closing removes a terminated agent from this
-			list. Watch agents below in the Herdr monitor tab.
+			closes its herdr tab and revokes its token. Closing removes a terminated agent, or an existing
+			manually provisioned agent with a token file, from this list and revokes its token. Watch agents below in the Herdr monitor tab.
 		</p>
 	</div>
 
@@ -396,7 +401,7 @@
 								{terminatingId === agent.participant_id ? 'Terminating…' : 'Terminate agent'}
 							</button>
 						</div>
-					{:else if isHuman && !roomArchived && agent.terminated_at}
+					{:else if isHuman && !roomArchived && agent.closable}
 						<div class="agent-actions">
 							<button
 								type="button"

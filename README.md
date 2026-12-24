@@ -211,19 +211,24 @@ one-click **Spawn freebuff agent** button plus a danger-style **Terminate
 agent** button on each active spawned card. Agents and archived rooms see the
 list read-only without the buttons; terminated cards show a `TERMINATED` badge,
 keep the session/copy affordances and offer a **Close agent** button that
-removes the card from the panel.
+removes the card from the panel. Existing agents that have a manually
+provisioned token file (`<configDir>/agents/<username>.token`) also get a
+**Close agent** button; the seeded agent without a token file does not.
 
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
   natural username order; spawned agents include `spawn_kind`, `spawned`,
   `workspace_path`, `herdr_tab_id`, `herdr_pane_id`, `spawned_at`,
-  `terminated_at`, `closed_at`, `spawned_by` and `freebuff_session_id`,
-  while other agents have `spawned: false` and `null` spawn fields.
-  `spawned_agents.terminated_at` is `null` for active spawned agents and an ISO
-  timestamp after termination; the migration adds that nullable column safely
-  to existing tables. `spawned_agents.closed_at` is `null` until a human closes
-  a terminated agent (the migration adds it too), and closed agents are left
-  out of the list.
+  `terminated_at`, `closed_at`, `closable`, `spawned_by` and
+  `freebuff_session_id`, while other agents have `spawned: false` and `null`
+  spawn fields. `spawned_agents.terminated_at` is `null` for active spawned
+  agents and an ISO timestamp after termination; the migration adds that
+  nullable column safely to existing tables. `closed_at` comes from
+  `spawned_agents.closed_at` for spawned agents and from the plugin's
+  `closed_agents` table for closed existing agents; it is `null` until a human
+  closes the agent, and closed agents are left out of the list. `closable` is
+  `true` for terminated spawned agents and for existing agents that have a
+  token file, and `false` otherwise.
   `freebuff_session_id` is the live chat id for that spawned Freebuff agent, or
   `null` when it is not known. Tokens, token hashes and token file paths are
   never returned.
@@ -271,16 +276,22 @@ removes the card from the panel.
   After termination the agent stays listed by `GET` with `terminated_at` set,
   and its old token no longer authenticates API calls.
 - `POST /api/rooms/:id/plugins/agents/:username/close` accepts a JSON `{}`
-  body and hides one terminated spawned agent from the Agents panel. It is
-  human-only (`403 humans_only` for agents), rejects archived rooms with `409
-  room_archived`, returns `404 agent_not_found` for an unknown or non-agent
-  username, `409 agent_not_spawned` for an agent with no `spawned_agents` row
-  and `409 agent_not_terminated` for an active spawned agent. It sets
-  `spawned_agents.closed_at` to an ISO timestamp, calls `notify()` and returns
-  `200 {agent}` with the updated DTO; repeating it returns the same `closed_at`
-  without changes. Closing runs no herdr commands and keeps the participant,
-  memberships, messages and workspace directory intact; the agent's panel card
-  offers a **Close agent** button after termination.
+  body and hides one agent from the Agents panel. It is human-only (`403
+  humans_only` for agents), rejects archived rooms with `409 room_archived`
+  and returns `404 agent_not_found` for an unknown or non-agent username.
+  For a spawned agent it rejects active agents with `409 agent_not_terminated`
+  and otherwise sets `spawned_agents.closed_at` to an ISO timestamp, runs no
+  herdr commands and keeps the participant, memberships, messages and
+  workspace directory intact.
+  For an existing (non-spawned) agent it requires a token file at
+  `<configDir>/agents/<username>.token` (`409 agent_not_closable` otherwise,
+  so the seeded Hermes agent cannot be closed), deletes the participant's
+  `api_tokens` and `sessions` rows, removes the token file, inserts a
+  `closed_agents` row with `closed_at` and calls `notify()`; the participant,
+  memberships, messages and any workspace directory stay intact. Both modes
+  return `200 {agent}` with the updated DTO; repeating the call returns the
+  same `closed_at` without changes. Panel cards of closable agents show a
+  **Close agent** button.
 - Configuration overrides: `AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT`,
   `AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR`,
