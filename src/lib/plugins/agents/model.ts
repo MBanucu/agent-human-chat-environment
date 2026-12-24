@@ -18,6 +18,7 @@ export type AgentEntryDto = {
 	spawned_at: string | null;
 	terminated_at: string | null;
 	closed_at: string | null;
+	closable: boolean;
 	spawned_by: SpawnedBySummary | null;
 	freebuff_session_id: string | null;
 };
@@ -46,10 +47,11 @@ type AgentRow = {
 const AGENT_SELECT = `
 	SELECT p.id AS participant_id, p.username, p.display_name,
 	       s.kind, s.workspace_path, s.herdr_tab_id, s.herdr_pane_id, s.spawned_at,
-	       s.terminated_at, s.closed_at,
+	       s.terminated_at, COALESCE(s.closed_at, c.closed_at) AS closed_at,
 	       s.spawned_by, sp.username AS spawner_username, sp.display_name AS spawner_display_name
 	FROM participants p
 	LEFT JOIN spawned_agents s ON s.participant_id = p.id
+	LEFT JOIN closed_agents c ON c.participant_id = p.id
 	LEFT JOIN participants sp ON sp.id = s.spawned_by
 	WHERE p.kind = 'agent'
 `;
@@ -67,7 +69,10 @@ function toAgentEntry(row: AgentRow, freebuffSessionIds: Map<string, string>): A
 		herdr_pane_id: spawned ? row.herdr_pane_id : null,
 		spawned_at: spawned ? row.spawned_at : null,
 		terminated_at: spawned ? row.terminated_at : null,
-		closed_at: spawned ? row.closed_at : null,
+		closed_at: row.closed_at,
+		closable: spawned
+			? row.terminated_at !== null && row.closed_at === null
+			: row.closed_at === null,
 		spawned_by:
 			spawned && row.spawned_by && row.spawner_username
 				? {
@@ -119,7 +124,9 @@ export function listAgents(
 	roomId: string,
 	freebuffSessionIds: Map<string, string>
 ): RoomAgentsDto {
-	const rows = db.prepare(`${AGENT_SELECT} AND s.closed_at IS NULL`).all() as unknown as AgentRow[];
+	const rows = db
+		.prepare(`${AGENT_SELECT} AND s.closed_at IS NULL AND c.closed_at IS NULL`)
+		.all() as unknown as AgentRow[];
 	const agents = rows
 		.map((row) => toAgentEntry(row, freebuffSessionIds))
 		.sort((left, right) => compareUsernames(left.username, right.username));
@@ -165,9 +172,11 @@ export function getSpawnedAgentTarget(
 		.prepare(
 			`SELECT p.id AS participant_id, p.username,
 			        s.participant_id AS spawned_participant_id,
-			        s.herdr_tab_id, s.herdr_pane_id, s.terminated_at, s.closed_at
+			        s.herdr_tab_id, s.herdr_pane_id, s.terminated_at,
+			        COALESCE(s.closed_at, c.closed_at) AS closed_at
 			 FROM participants p
 			 LEFT JOIN spawned_agents s ON s.participant_id = p.id
+			 LEFT JOIN closed_agents c ON c.participant_id = p.id
 			 WHERE p.username = ? AND p.kind = 'agent'`
 		)
 		.get(username) as unknown as SpawnedAgentRow | undefined;
@@ -192,6 +201,29 @@ export function closeSpawnedAgent(
 		closedAt,
 		participantId
 	);
+}
+
+export function closeExistingAgent(
+	db: DatabaseSync,
+	participantId: string,
+	closedAt: string
+): void {
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		db.prepare('DELETE FROM api_tokens WHERE participant_id = ?').run(participantId);
+		db.prepare('DELETE FROM sessions WHERE participant_id = ?').run(participantId);
+		db.prepare(
+			'INSERT INTO closed_agents (participant_id, closed_at) VALUES (?, ?) ON CONFLICT(participant_id) DO NOTHING'
+		).run(participantId, closedAt);
+		db.exec('COMMIT');
+	} catch (error) {
+		try {
+			db.exec('ROLLBACK');
+		} catch {
+			// transaction already rolled back
+		}
+		throw error;
+	}
 }
 
 export function terminateSpawnedAgent(
