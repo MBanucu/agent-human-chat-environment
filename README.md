@@ -516,6 +516,24 @@ instead; an empty or whitespace-only value behaves like unset.
   logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
 
+### Hermes memory helper (read-only)
+
+`scripts/memory.ts` lets chat agents query Hermes memory in read-only mode:
+`recall <query> [--limit N] [--since ISO] [--until ISO]` (semantic recall
+through hindsight-lite), `status`, `core` (prints `MEMORY.md` and `USER.md`
+from `~/hermes-memory`), `topics` (prints `topics/INDEX.md`) and `topic <name>`
+(prints one topic file and rejects missing names and path traversal). The
+helper resolves its own paths relative to the script file, so it works from any
+working directory. It wraps `scripts/lib/memory_bridge.py`, which runs under
+`/data/data/com.termux/files/usr/lib/hermes-agent/venv/bin/python3`, loads
+`$HERMES_HOME/.env` itself (default `HERMES_HOME` is `~/hermes-trial/home`)
+and never prints secret values. The helper performs no memory writes. Bad
+usage (unknown commands or flags, missing values, empty queries, extra
+positional arguments, invalid or inverted `--since`/`--until`) prints an error
+on stderr and exits 2; runtime failures exit non-zero with the error on stderr.
+Spawned agent workspaces also receive the optional
+`agent-human-chat-environment-memory` skill from the workspace template.
+
 ## Operations
 
 - Service definition: `ops/termux-services/sv/agent-human-chat-environment` (linked into
