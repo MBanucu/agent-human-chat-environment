@@ -23,9 +23,10 @@
 		"test:queue": "node ./scripts/lock-queue-test.ts",
 		"test:board": "node ./scripts/board-test.ts",
 		"test:polls": "node ./scripts/poll-test.ts",
+		"test:agents": "node ./scripts/agents-test.ts",
 		"test:settings": "node ./scripts/settings-test.ts",
 		"test:herdr": "node ./scripts/herdr-test.ts",
-		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/lock-queue-test.ts"
+		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/lock-queue-test.ts"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
