@@ -19,6 +19,7 @@
 		herdr_tab_id: string | null;
 		herdr_pane_id: string | null;
 		spawned_at: string | null;
+		terminated_at: string | null;
 		spawned_by: SpawnedBySummary | null;
 		freebuff_session_id: string | null;
 	};
@@ -31,6 +32,9 @@
 	let spawning = $state(false);
 	let spawnError = $state('');
 	let spawnNotice = $state('');
+	let terminatingId = $state('');
+	let terminateError = $state<{ id: string; text: string }>({ id: '', text: '' });
+	let terminateNotice = $state('');
 	let copyNotice = $state<{ id: string; text: string }>({ id: '', text: '' });
 	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	let loadSeq = 0;
@@ -121,6 +125,57 @@
 		}
 	}
 
+	function terminateErrorMessage(code: string | undefined): string {
+		switch (code) {
+			case 'agent_terminate_in_progress':
+				return 'Termination is already running for this agent. Wait for it to finish.';
+			case 'room_archived':
+				return 'This room is archived, so it cannot terminate an agent.';
+			case 'agent_not_found':
+				return 'This agent no longer exists.';
+			case 'agent_not_spawned':
+				return 'This agent was not spawned by the plugin, so it cannot be terminated here.';
+			case 'herdr_terminate_failed':
+				return 'Could not close the agent in herdr. Nothing was changed.';
+			case 'humans_only':
+				return 'Only human viewers can terminate agents.';
+			default:
+				return 'Could not terminate the agent. Try again.';
+		}
+	}
+
+	async function terminateAgent(agent: AgentEntry): Promise<void> {
+		if (!isHuman || roomArchived || terminatingId) return;
+		if (!agent.spawned || agent.terminated_at) return;
+		terminatingId = agent.participant_id;
+		terminateError = { id: '', text: '' };
+		terminateNotice = '';
+		try {
+			const response = await fetch(
+				`/api/rooms/${encodeURIComponent(roomId)}/plugins/agents/${encodeURIComponent(agent.username)}/terminate`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: '{}'
+				}
+			);
+			const data = (await response.json().catch(() => ({}))) as {
+				agent?: AgentEntry;
+				error?: string;
+			};
+			if (!response.ok) {
+				terminateError = { id: agent.participant_id, text: terminateErrorMessage(data.error) };
+				return;
+			}
+			terminateNotice = `Terminated ${agent.display_name || agent.username}.`;
+			await loadAgents();
+		} catch {
+			terminateError = { id: agent.participant_id, text: terminateErrorMessage(undefined) };
+		} finally {
+			if (terminatingId === agent.participant_id) terminatingId = '';
+		}
+	}
+
 	async function copyResume(agent: AgentEntry): Promise<void> {
 		if (!agent.freebuff_session_id) return;
 		const command = agent.workspace_path
@@ -150,8 +205,8 @@
 	<div class="agents-head">
 		<h2 class="agents-title">Agents</h2>
 		<p class="muted small agents-intro">
-			Spawning starts a new read-only-managed freebuff participant and a herdr pane. Watch it below
-			in the Herdr monitor tab.
+			Spawning starts a new read-only-managed freebuff participant and a herdr pane. Terminating
+			closes its herdr tab and revokes its token. Watch agents below in the Herdr monitor tab.
 		</p>
 	</div>
 
@@ -184,6 +239,9 @@
 		{#if spawnNotice}
 			<p class="agents-success small agents-notice">{spawnNotice}</p>
 		{/if}
+		{#if terminateNotice}
+			<p class="agents-success small agents-notice">{terminateNotice}</p>
+		{/if}
 	</div>
 
 	{#if loadError}
@@ -201,8 +259,14 @@
 							<strong class="agent-name">{agent.display_name}</strong>
 							<span class="agent-username muted small">@{agent.username}</span>
 						</div>
-						<span class="agent-badge {agent.spawned ? 'spawned' : 'existing'}">
-							{agent.spawned ? 'spawned' : 'existing'}
+						<span
+							class="agent-badge {agent.terminated_at
+								? 'terminated'
+								: agent.spawned
+									? 'spawned'
+									: 'existing'}"
+						>
+							{agent.terminated_at ? 'TERMINATED' : agent.spawned ? 'spawned' : 'existing'}
 						</span>
 					</div>
 					<dl class="agent-meta">
@@ -257,7 +321,28 @@
 								<dd>{formatTime(agent.spawned_at)}</dd>
 							</div>
 						{/if}
+						{#if formatTime(agent.terminated_at)}
+							<div class="agent-meta-row">
+								<dt>Terminated at</dt>
+								<dd>{formatTime(agent.terminated_at)}</dd>
+							</div>
+						{/if}
 					</dl>
+					{#if isHuman && !roomArchived && agent.spawned && !agent.terminated_at}
+						<div class="agent-actions">
+							<button
+								type="button"
+								class="agent-terminate"
+								onclick={() => void terminateAgent(agent)}
+								disabled={terminatingId === agent.participant_id}
+							>
+								{terminatingId === agent.participant_id ? 'Terminating…' : 'Terminate agent'}
+							</button>
+						</div>
+					{/if}
+					{#if terminateError.id === agent.participant_id}
+						<p class="error small agents-notice">{terminateError.text}</p>
+					{/if}
 				</article>
 			{/each}
 		</div>
@@ -409,6 +494,36 @@
 	.agent-badge.existing {
 		color: #90cdf4;
 		border-color: rgba(144, 205, 244, 0.4);
+	}
+
+	.agent-badge.terminated {
+		color: #feb2b2;
+		border-color: rgba(254, 178, 178, 0.5);
+	}
+
+	.agent-actions {
+		display: flex;
+		justify-content: flex-end;
+	}
+
+	.agent-terminate {
+		font-size: 0.66rem;
+		padding: 0.22rem 0.45rem;
+		border-radius: 7px;
+		border: 1px solid rgba(245, 101, 101, 0.65);
+		background: rgba(245, 101, 101, 0.12);
+		color: #feb2b2;
+		cursor: pointer;
+	}
+
+	.agent-terminate:hover:not(:disabled),
+	.agent-terminate:focus-visible {
+		background: rgba(245, 101, 101, 0.24);
+	}
+
+	.agent-terminate:disabled {
+		opacity: 0.55;
+		cursor: default;
 	}
 
 	.agent-meta {

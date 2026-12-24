@@ -16,6 +16,7 @@ export type AgentEntryDto = {
 	herdr_tab_id: string | null;
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
+	terminated_at: string | null;
 	spawned_by: SpawnedBySummary | null;
 	freebuff_session_id: string | null;
 };
@@ -34,6 +35,7 @@ type AgentRow = {
 	herdr_tab_id: string | null;
 	herdr_pane_id: string | null;
 	spawned_at: string | null;
+	terminated_at: string | null;
 	spawned_by: string | null;
 	spawner_username: string | null;
 	spawner_display_name: string | null;
@@ -42,6 +44,7 @@ type AgentRow = {
 const AGENT_SELECT = `
 	SELECT p.id AS participant_id, p.username, p.display_name,
 	       s.kind, s.workspace_path, s.herdr_tab_id, s.herdr_pane_id, s.spawned_at,
+	       s.terminated_at,
 	       s.spawned_by, sp.username AS spawner_username, sp.display_name AS spawner_display_name
 	FROM participants p
 	LEFT JOIN spawned_agents s ON s.participant_id = p.id
@@ -61,6 +64,7 @@ function toAgentEntry(row: AgentRow, freebuffSessionIds: Map<string, string>): A
 		herdr_tab_id: spawned ? row.herdr_tab_id : null,
 		herdr_pane_id: spawned ? row.herdr_pane_id : null,
 		spawned_at: spawned ? row.spawned_at : null,
+		terminated_at: spawned ? row.terminated_at : null,
 		spawned_by:
 			spawned && row.spawned_by && row.spawner_username
 				? {
@@ -128,6 +132,73 @@ export function getAgentEntry(
 		.prepare(`${AGENT_SELECT} AND p.id = ?`)
 		.get(participantId) as unknown as AgentRow | undefined;
 	return row ? toAgentEntry(row, freebuffSessionIds) : null;
+}
+
+export type AgentTerminationTarget = {
+	participantId: string;
+	username: string;
+	spawned: boolean;
+	herdrTabId: string | null;
+	herdrPaneId: string | null;
+	terminatedAt: string | null;
+};
+
+type AgentTerminationRow = {
+	participant_id: string;
+	username: string;
+	spawned_participant_id: string | null;
+	herdr_tab_id: string | null;
+	herdr_pane_id: string | null;
+	terminated_at: string | null;
+};
+
+export function getAgentTerminationTarget(
+	db: DatabaseSync,
+	username: string
+): AgentTerminationTarget | null {
+	const row = db
+		.prepare(
+			`SELECT p.id AS participant_id, p.username,
+			        s.participant_id AS spawned_participant_id,
+			        s.herdr_tab_id, s.herdr_pane_id, s.terminated_at
+			 FROM participants p
+			 LEFT JOIN spawned_agents s ON s.participant_id = p.id
+			 WHERE p.username = ? AND p.kind = 'agent'`
+		)
+		.get(username) as unknown as AgentTerminationRow | undefined;
+	if (!row) return null;
+	return {
+		participantId: row.participant_id,
+		username: row.username,
+		spawned: row.spawned_participant_id !== null,
+		herdrTabId: row.herdr_tab_id,
+		herdrPaneId: row.herdr_pane_id,
+		terminatedAt: row.terminated_at
+	};
+}
+
+export function terminateSpawnedAgent(
+	db: DatabaseSync,
+	participantId: string,
+	terminatedAt: string
+): void {
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		db.prepare('DELETE FROM api_tokens WHERE participant_id = ?').run(participantId);
+		db.prepare('DELETE FROM sessions WHERE participant_id = ?').run(participantId);
+		db.prepare('UPDATE spawned_agents SET terminated_at = ? WHERE participant_id = ?').run(
+			terminatedAt,
+			participantId
+		);
+		db.exec('COMMIT');
+	} catch (error) {
+		try {
+			db.exec('ROLLBACK');
+		} catch {
+			// transaction already rolled back
+		}
+		throw error;
+	}
 }
 
 export type InsertSpawnedAgentInput = {
