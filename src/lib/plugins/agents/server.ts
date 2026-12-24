@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ChatPlugin, PluginRequestContext } from '../../server/plugin-contract';
 import {
+	agentsTokenDir,
 	chooseAgentName,
 	createWorkspaceDirectory,
 	deleteParticipant,
@@ -19,7 +21,14 @@ import {
 	resolveTemplatesDir,
 	resolveWorkspaceRoot
 } from '../../server/agent-provisioning';
-import { getAgentEntry, insertSpawnedAgent, listAgents } from './model';
+import {
+	getAgentEntry,
+	getAgentTerminationTarget,
+	insertSpawnedAgent,
+	listAgents,
+	terminateSpawnedAgent,
+	type AgentTerminationTarget
+} from './model';
 
 const execFileAsync = promisify(execFile);
 const MAX_BUFFER = 2 * 1024 * 1024;
@@ -31,6 +40,7 @@ type HerdrResult = { ok: true; stdout: string } | { ok: false };
 
 // Serialize spawns in this server process.
 let spawning = false;
+const terminating = new Set<string>();
 
 function json(data: unknown, status = 200): Response {
 	return new Response(JSON.stringify(data), {
@@ -109,10 +119,73 @@ async function startHerdrAgent(username: string, paneId: string): Promise<boolea
 	return result.ok;
 }
 
-async function closeHerdrTab(tabId: string, paneId: string | null): Promise<void> {
+async function closeHerdrTab(tabId: string, paneId: string | null): Promise<boolean> {
 	const tabClose = await runHerdr(['tab', 'close', tabId], CLOSE_TIMEOUT_MS);
-	if (tabClose.ok || !paneId) return;
-	await runHerdr(['pane', 'close', paneId], CLOSE_TIMEOUT_MS);
+	if (tabClose.ok) return true;
+	if (!paneId) return false;
+	const paneClose = await runHerdr(['pane', 'close', paneId], CLOSE_TIMEOUT_MS);
+	return paneClose.ok;
+}
+
+type HerdrAgentListEntry = {
+	name: string | null;
+	tabId: string | null;
+	paneId: string | null;
+};
+
+function parseHerdrAgentList(stdout: string): HerdrAgentListEntry[] | null {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(stdout.trim());
+	} catch {
+		return null;
+	}
+	const root = asObject(parsed);
+	if (!root) return null;
+	const result = asObject(root.result) ?? root;
+	const rawAgents = Array.isArray(result.agents)
+		? result.agents
+		: Array.isArray(root.agents)
+			? root.agents
+			: null;
+	if (!rawAgents) return null;
+	const agents: HerdrAgentListEntry[] = [];
+	for (const raw of rawAgents) {
+		const entry = asObject(raw);
+		if (!entry) continue;
+		agents.push({
+			name: asString(entry.name) ?? asString(entry.agent_name),
+			tabId: asString(entry.tab_id),
+			paneId: asString(entry.pane_id)
+		});
+	}
+	return agents;
+}
+
+async function closeHerdrAgent(target: AgentTerminationTarget): Promise<boolean> {
+	if (target.herdrTabId && (await closeHerdrTab(target.herdrTabId, target.herdrPaneId))) {
+		return true;
+	}
+	const listed = await runHerdr(['agent', 'list'], CLOSE_TIMEOUT_MS);
+	if (!listed.ok) return false;
+	const agents = parseHerdrAgentList(listed.stdout);
+	if (!agents) return false;
+	const present = agents.some(
+		(agent) =>
+			agent.name === target.username ||
+			(target.herdrTabId !== null && agent.tabId === target.herdrTabId) ||
+			(target.herdrPaneId !== null && agent.paneId === target.herdrPaneId)
+	);
+	return !present;
+}
+
+function removeTokenFile(path: string): void {
+	try {
+		unlinkSync(path);
+	} catch (error) {
+		const code = error instanceof Error && 'code' in error ? error.code : undefined;
+		if (code !== 'ENOENT') throw error;
+	}
 }
 
 async function handleSpawn(ctx: PluginRequestContext): Promise<Response> {
@@ -188,6 +261,41 @@ async function handleSpawn(ctx: PluginRequestContext): Promise<Response> {
 	}
 }
 
+async function handleTerminate(ctx: PluginRequestContext, username: string): Promise<Response> {
+	if (ctx.auth.kind !== 'human') return json({ error: 'humans_only' }, 403);
+	if (ctx.roomArchived) return json({ error: 'room_archived' }, 409);
+
+	const target = getAgentTerminationTarget(ctx.db, username);
+	if (!target) return json({ error: 'agent_not_found' }, 404);
+	if (!target.spawned) return json({ error: 'agent_not_spawned' }, 409);
+	if (target.terminatedAt) {
+		const agent = getAgentEntry(ctx.db, target.participantId, readFreebuffSessionIds());
+		return agent ? json({ agent }) : json({ error: 'agent_not_found' }, 404);
+	}
+	if (terminating.has(target.participantId)) {
+		return json({ error: 'agent_terminate_in_progress' }, 409);
+	}
+
+	terminating.add(target.participantId);
+	try {
+		const closed = await closeHerdrAgent(target);
+		if (!closed) return json({ error: 'herdr_terminate_failed' }, 502);
+
+		const tokenFile = join(agentsTokenDir(resolveConfigDir()), `${target.username}.token`);
+		removeTokenFile(tokenFile);
+		terminateSpawnedAgent(ctx.db, target.participantId, new Date().toISOString());
+
+		const agent = getAgentEntry(ctx.db, target.participantId, readFreebuffSessionIds());
+		if (!agent) return json({ error: 'agent_not_found' }, 404);
+		ctx.notify();
+		return json({ agent });
+	} catch {
+		return json({ error: 'agent_terminate_failed' }, 500);
+	} finally {
+		terminating.delete(target.participantId);
+	}
+}
+
 function migrate(db: DatabaseSync): void {
 	db.exec(`
 		CREATE TABLE IF NOT EXISTS spawned_agents (
@@ -198,15 +306,22 @@ function migrate(db: DatabaseSync): void {
 			herdr_pane_id TEXT NOT NULL,
 			workspace_path TEXT NOT NULL,
 			spawned_at TEXT NOT NULL,
+			terminated_at TEXT,
 			spawned_by TEXT REFERENCES participants(id) ON DELETE SET NULL
 		);
 	`);
+	const columns = db.prepare('PRAGMA table_info(spawned_agents)').all() as unknown as {
+		name: string;
+	}[];
+	if (!columns.some((column) => column.name === 'terminated_at')) {
+		db.exec('ALTER TABLE spawned_agents ADD COLUMN terminated_at TEXT');
+	}
 }
 
 const agentsPlugin: ChatPlugin = {
 	id: 'agents',
 	name: 'Agents',
-	description: 'Spawn and start new Freebuff chat agents in herdr.',
+	description: 'Spawn, start and terminate Freebuff chat agents in herdr.',
 	order: 30,
 	migrate,
 	handle(ctx) {
@@ -215,6 +330,9 @@ const agentsPlugin: ChatPlugin = {
 		}
 		if (ctx.method === 'POST' && ctx.path.length === 1 && ctx.path[0] === 'spawn') {
 			return handleSpawn(ctx);
+		}
+		if (ctx.method === 'POST' && ctx.path.length === 2 && ctx.path[1] === 'terminate') {
+			return handleTerminate(ctx, ctx.path[0]);
 		}
 		return json({ error: 'not_found' }, 404);
 	}
