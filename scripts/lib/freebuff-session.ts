@@ -126,7 +126,8 @@ export function readFreebuffTurnResult(
 	for (const message of messages) {
 		if (message.variant !== 'ai' || typeof message.id !== 'string') continue;
 		if (baseline.aiMessageIds.has(message.id)) continue;
-		if (message.isComplete === false) continue;
+		// Streaming transcripts can contain an AI entry before isComplete is written.
+		if (message.isComplete !== true) continue;
 		latest = message;
 	}
 	if (!latest || typeof latest.id !== 'string') return { status: 'pending' };

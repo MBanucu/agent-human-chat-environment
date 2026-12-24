@@ -389,6 +389,43 @@ try {
 		`auto posts=${autoPostMessages}`
 	);
 
+	addMessage('michael', 'Fifth question');
+	const fifthPrompted = await waitFor(() => promptLines().length >= 5, 5000, 'fifth prompt');
+	check('bridge prompts again for the fifth message', fifthPrompted);
+	chatMessages.push({
+		id: 'ai-new-5',
+		variant: 'ai',
+		content: '',
+		blocks: [{ type: 'text', textType: 'reasoning', content: 'still working while streaming' }]
+	});
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+	await sleep(2000);
+	const streaming = chatMessages.find(
+		(entry): entry is { id: string; isComplete?: boolean; blocks: unknown[] } =>
+			typeof entry === 'object' &&
+			entry !== null &&
+			'id' in entry &&
+			entry.id === 'ai-new-5' &&
+			'blocks' in entry &&
+			Array.isArray(entry.blocks)
+	);
+	if (!streaming) throw new Error('streaming message missing from transcript');
+	streaming.isComplete = true;
+	streaming.blocks.push({ type: 'text', textType: 'text', content: 'Final answer after streaming' });
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+	const streamedPosted = await waitFor(
+		() =>
+			autoPostMessages === 3 &&
+			messages.some((message) => message.body === 'Final answer after streaming'),
+		5000,
+		'streamed final answer after isComplete'
+	);
+	check(
+		'bridge treats a transcript message without isComplete as pending and posts it when complete',
+		streamedPosted && !stdout.includes('ai-new-5 has no final text'),
+		`auto posts=${autoPostMessages}`
+	);
+
 	const output = `${stdout}\n${stderr}`;
 	check(
 		'bridge output does not contain token contents',
