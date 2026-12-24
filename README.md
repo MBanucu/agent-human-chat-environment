@@ -193,7 +193,10 @@ Freebuff chat agent from the chat server. It provisions the new `freebuff-N`
 participant, its mode-600 token file, its workspace from
 `templates/agent-workspace/` and its room memberships, then creates a herdr tab
 and starts `freebuff` in that workspace. It never sends a startup prompt or
-posts a chat message on spawn.
+posts a chat message on spawn. The **Agents** plugin tab lists every agent in the
+room with its spawned/existing metadata and gives human viewers a one-click
+**Spawn freebuff agent** button; agents and archived rooms see the list
+read-only without the button.
 
 - `GET /api/rooms/:id/plugins/agents` is allowed for any room member and returns
   `{room_id, agents}`. Every participant with `kind = 'agent'` is listed in
