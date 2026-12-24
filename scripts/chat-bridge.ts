@@ -28,6 +28,7 @@ const STATE_FILE =
 	join(homedir(), '.local', 'share', 'agent-human-chat-environment', 'bridge-state.json');
 const POLL_MS = Number(process.env.CHAT_BRIDGE_POLL_MS ?? 1500);
 const PROMPT_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_PROMPT_TIMEOUT_MS ?? 600000);
+const RESET_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_RESET_TIMEOUT_MS ?? 10000);
 
 type QueuedMessage = Message & { roomSlug: string; roomName: string };
 
@@ -340,6 +341,22 @@ async function worker(name: string): Promise<void> {
 	}
 }
 
+function resetAgentsForClear(roomSlug: string): void {
+	const roster = agents.slice();
+	log(`room #${roomSlug} cleared; resetting ${roster.length} agent(s) with /new`);
+	void Promise.allSettled(
+		roster.map(async (name) => {
+			const result = await run(HERDR_BIN, ['agent', 'prompt', name, '/new'], RESET_TIMEOUT_MS);
+			if (!result.ok) {
+				const reason = result.error?.split('\n')[0] ?? 'herdr error';
+				log(`reset prompt failed for ${name}: ${reason}`);
+				return;
+			}
+			log(`reset prompt sent to ${name}`);
+		})
+	);
+}
+
 async function reconcileClearMarkers(): Promise<void> {
 	for (const room of rooms) {
 		if (room.archived_at || clearMarkers.has(room.id)) continue;
@@ -445,6 +462,7 @@ function clearForRooms(fresh: Room[]): void {
 			log(
 				`room #${room.slug} cleared; reset cursor to 0, dropped ${dropped} queued message(s)`
 			);
+			if (nextClear !== null) resetAgentsForClear(room.slug);
 		}
 		if (!clearMarkers.has(room.id) || clearMarkers.get(room.id) !== nextClear) {
 			clearMarkers.set(room.id, nextClear);

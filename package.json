@@ -27,7 +27,8 @@
 		"test:agents": "node ./scripts/agents-test.ts",
 		"test:settings": "node ./scripts/settings-test.ts",
 		"test:herdr": "node ./scripts/herdr-test.ts",
-		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/lock-queue-test.ts"
+		"test:bridge-clear": "node ./scripts/clear-new-test.ts",
+		"test": "node ./scripts/smoke.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/clear-new-test.ts && node ./scripts/lock-queue-test.ts"
 	},
 	"devDependencies": {
 		"@commitlint/cli": "^21.3.0",
