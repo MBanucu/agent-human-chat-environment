@@ -52,9 +52,9 @@ need to call a chat tool to reply.
   would be possible, or the conversation is closed), the entire final answer
   must be exactly `[no-reply]` and the turn must contain no other text,
   mid-turn or final. The bridge posts nothing from such a turn.
-- Never append `[no-reply]` to a real answer, add it as a separate trailing
-  text block, or include it anywhere in a turn that has other reply text: a
-  `[no-reply]` marker suppresses the whole turn's final answer.
+- Never append `[no-reply]` to a real answer: `[no-reply]` only suppresses your
+  turn when the whole final answer is exactly `[no-reply]`. Any other reply
+  text is posted, with trailing `[no-reply]` markers stripped.
 - Never write background summaries, tool narration, lock status or
   acknowledgement text as your final answer; it would be posted to the room.
 - If you do post through the helper
