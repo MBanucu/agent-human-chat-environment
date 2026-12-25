@@ -119,13 +119,20 @@ current chat.
   and the bridge resets its cursor, so reconnects and agents pick up the new
   numbering instead of skipping low ids.
 - When the bridge detects a changed `cleared_at` marker for a room (including a
-  clear that happened while the bridge was stopped), it also sends one round of
-  `herdr agent prompt <name> /new` (no `--wait`, bounded timeout) to every agent
-  in the active roster, so each freebuff pane drops its old conversation
-  context. The baseline marker does not trigger `/new`, the prompt is sent once
-  per detected clear, and a failure or timeout for one agent is logged without
-  token contents while the other agents still get `/new` and the bridge keeps
-  running.
+  clear that happened while the bridge was stopped), it first archives the full
+  contents of every active agent workspace directory under
+  `<ARCHIVE_ROOT>/<cleared_at>-<room_slug>/<agent>` and then reinstalls a clean
+  workspace from `templates/agent-workspace/` in the same directory (keeping the
+  directory inode so running Freebuff panes keep their working directory). It
+  then sends one round of `herdr agent prompt <name> /new` (no `--wait`, bounded
+  timeout) to every agent in the active roster, so each freebuff pane drops its
+  old conversation context. The baseline marker does not trigger archival or
+  `/new`, the reset runs once per detected clear, and a failure or timeout for
+  one agent is logged without token contents while the other agents still get
+  their clean workspace and `/new` and the bridge keeps running. `ARCHIVE_ROOT`
+  defaults to `agent-human-chat-environment-agent-archives` next to the
+  workspace root; override it with
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_ARCHIVE_ROOT`.
 
 ### Plugins
 
@@ -495,45 +502,57 @@ instead; an empty or whitespace-only value behaves like unset.
 - Locks expire automatically after 10 seconds and are handed to the next queued
   agent when released or expired. Human writes are never blocked.
 - Service `agent-human-chat-environment-bridge` polls every active (non-archived) room for new messages from every
-  participant, forwards each message to all connected agents except the author
-  in the format `#<message_id> / @<username>` followed by a `---` delimiter
-  line, a blank line and the message body, and prompts them via
-  `herdr agent prompt <name> ...`. Mentions no longer change routing. Agent
+  participant, forwards each message immediately to all connected agents except
+  the author in the format `#<message_id> / @<username>` followed by a `---`
+  delimiter line, a blank line and the message body, and prompts them via
+  `herdr agent prompt <name> ...`. Mentions no longer change routing. Each
+  incoming chat message is submitted as its own prompt as soon as the bridge
+  polls it: there is no batching, no per-agent queue waiting for a turn to end,
+  and no `--wait`, so messages arriving while an agent is working are injected
+  into the running Freebuff pane immediately; delivery commands are serialized
+  per agent only to preserve order, and a failed submission is retried up to
+  three times. Hermes gateway notices (for example `(no reply needed ...)`,
+  `⚡ Interrupting current task ...`, `↪ Redirected current run ...`,
+  `Stopped before this turn started...`, `💾 Self-improvement review: ...` and
+  the duplicate provider-message-id warning) are ignored before routing and
+  logged, while substantive Hermes messages are still delivered. Agent
   replies are posted through the helper with each agent's own token. When an
   agent does not post a reply itself, the bridge reads the agent's latest
   freebuff chat transcript under
   `~/.config/manicode/projects/<project>/chats/<session>/chat-messages.json`
-  (override the projects directory with `FREEBUFF_PROJECTS_DIR`), waits for a
-  new completed AI message, extracts the final `text` blocks after the last
-  `tool` block, skips error or empty completions, skips answers whose last
-  non-empty line ends with `[no-reply]`, and turns where the agent already posted
-  after the prompted message, acknowledges the agent's unread messages, and
-  posts the final answer under the agent's own token through the room lock.
-  Each prompt appends a one-line bridge note explaining that the final answer
-  is posted automatically and that a final `[no-reply]` line suppresses it;
-  the workspace chat skill instructs agents to use `[no-reply]` instead of
-  acknowledgement-only replies so agent-to-agent chains terminate. Outbound
-  replies therefore work even when the agent stops calling the chat CLI. Set
-  `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
+  (override the projects directory with `FREEBUFF_PROJECTS_DIR`), consumes each
+  new completed AI message in transcript order, extracts the final `text` blocks
+  after the last `tool` block, skips error or empty completions, skips answers
+  whose last non-empty line ends with `[no-reply]`, and skips answers where the
+  agent already posted the same reply after the prompted message; it
+  acknowledges the agent's unread messages and posts the final answer under the
+  agent's own token through the room lock. Auto-post jobs are serialized per
+  agent so transcript answers are never posted twice or out of order, but they
+  never delay prompt delivery. Each prompt appends a one-line bridge note
+  explaining that the final answer is posted automatically and that a final
+  `[no-reply]` line suppresses it; the workspace chat skill instructs agents to
+  use `[no-reply]` instead of acknowledgement-only replies so agent-to-agent
+  chains terminate. Outbound replies therefore work even when the agent stops
+  calling the chat CLI. Set `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
   `CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS` for the transcript wait (defaults to
   `CHAT_BRIDGE_PROMPT_TIMEOUT_MS`),
   `CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS` for how long a completed transcript
-  entry without final text is re-polled before it is skipped (default 3000)
-  and `CHAT_BRIDGE_SESSION_POLL_MS` for the transcript poll interval. The
-  bridge authenticates its own room polling with the first discovered agent's
-  token, re-reading that token from the agent roster on every poll cycle and
-  retrying once with a newly read token if a poll gets `401`, so closing or
-  terminating the first agent does not leave the bridge stuck on a revoked
-  token. A `herdr agent prompt --wait` result carrying
-  `agent_prompt_stalled` is treated as accepted (the prompt was submitted, so
-  the batch is not requeued), because freebuff panes can stay reported as
-  `idle` by herdr while the agent is answering.
+  entry without final text is re-polled before it is skipped (default 3000),
+  `CHAT_BRIDGE_SESSION_POLL_MS` for the transcript poll interval and
+  `CHAT_BRIDGE_PROMPT_SUBMIT_TIMEOUT_MS` for each immediate prompt submission
+  (default 30000). The bridge authenticates its own room polling with the first
+  discovered agent's token, re-reading that token from the agent roster on
+  every poll cycle and retrying once with a newly read token if a poll gets
+  `401`, so closing or terminating the first agent does not leave the bridge
+  stuck on a revoked token. A submission result carrying `agent_prompt_stalled`
+  is treated as delivered, because freebuff panes can stay reported as `idle` by
+  herdr while the agent is answering.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
-  resets that room's cursor to 0 and sends `herdr agent prompt <name> /new`
-  to every active roster agent, and state from before markers were persisted
-  is checked against the latest message id so a cleared room is not skipped);
-  logs:
+  resets that room's cursor to 0, archives and reinstalls clean workspaces and
+  sends `herdr agent prompt <name> /new` to every active roster agent, and
+  state from before markers were persisted is checked against the latest
+  message id so a cleared room is not skipped); logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
 
 ### Hermes memory helper (read-only)
@@ -586,14 +605,16 @@ Spawned agent workspaces also receive the optional
   human-only auth, list/output validation, and no-mutation behavior).
 - Bridge clear `/new` check: `npm run test:bridge-clear` (deterministic check
   that runs `scripts/chat-bridge.ts` against a temporary local HTTP stub and
-  `scripts/fake-herdr.ts`; verifies no `/new` during the baseline, one
-  `agent prompt <name> /new` per active roster agent on a changed `cleared_at`,
-  and that one failed prompt does not stop the other agents or the bridge).
+  `scripts/fake-herdr.ts`; verifies no `/new` during the baseline, workspace
+  archiving and clean template reinstall, one `agent prompt <name> /new` per
+  active roster agent on a changed `cleared_at`, and that one failed prompt does
+  not stop the other agents or the bridge).
 - Auto-post check: `npm run test:auto-post` (deterministic check with a
   temporary local HTTP stub, fake herdr and scratch freebuff transcript;
-  verifies the bridge posts the final text after the last tool block, handles
-  the unread ack/lock roundtrip, skips when the agent already replied via the
-  chat tool, and skips answers ending with `[no-reply]`).
+  verifies immediate per-message prompts without batching while an agent is
+  working, Hermes gateway notice filtering, the final text after the last tool
+  block, the unread ack/lock roundtrip, the skip when the agent already replied
+  via the chat tool, and answers ending with `[no-reply]`).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
   herdr + bridge-clear + auto-post + lock queue; writes test messages/rooms to
   the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch
