@@ -406,8 +406,7 @@
 		element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden';
 	}
 
-	async function sendMessage(event: SubmitEvent): Promise<void> {
-		event.preventDefault();
+	async function submitDraft(): Promise<void> {
 		const text = draft.trim();
 		if (!text || !activeRoomId || sending) return;
 		sending = true;
@@ -429,6 +428,17 @@
 		} finally {
 			sending = false;
 		}
+	}
+
+	function sendMessage(event: SubmitEvent): void {
+		event.preventDefault();
+		void submitDraft();
+	}
+
+	function handleDraftKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing) return;
+		event.preventDefault();
+		void submitDraft();
 	}
 
 	async function createRoom(event: SubmitEvent): Promise<void> {
@@ -708,6 +718,7 @@
 								rows="1"
 								autocomplete="off"
 								oninput={resizeDraft}
+								onkeydown={handleDraftKeydown}
 							></textarea>
 							<button type="submit" disabled={sending || !draft.trim()}>Send</button>
 						</form>
