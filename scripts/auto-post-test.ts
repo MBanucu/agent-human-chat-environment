@@ -480,6 +480,8 @@ try {
 		'↪ Redirected current run (iteration 4). I will adjust.',
 		'Stopped before this turn started. Your message was not processed.',
 		'⚡ Interrupting current task (iteration 1). I will respond shortly.',
+		'⏳ Working — 3 min — iteration 9, terminal',
+		'✅ Background task finished — `for u in https://example.org` (20s)',
 		'⚠️ Your message was interrupted before processing started (likely by a recent /stop). Please send it again.',
 		'⚠️ Hermes already received a different message under this message id, so this version was not saved. Send it again as a new message to continue.'
 	];

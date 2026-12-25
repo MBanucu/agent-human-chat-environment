@@ -210,6 +210,8 @@ function isHermesAdapterNotice(message: Message): boolean {
 		/^↪\s*Redirected current run\b/i.test(body) ||
 		/^Stopped before this turn started\b/i.test(body) ||
 		/^⚡\s*Interrupting current task\b/i.test(body) ||
+		/^⏳\s*Working\s+—/i.test(body) ||
+		/^✅\s*Background task finished\b/i.test(body) ||
 		/^⚠️?\s*Your message was interrupted before processing started\b/i.test(body) ||
 		/^⚠️?\s*Hermes already received a different message under this message id\b/i.test(body)
 	);
