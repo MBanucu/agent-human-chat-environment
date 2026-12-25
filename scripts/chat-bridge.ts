@@ -39,6 +39,7 @@ import {
 import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discovery.ts';
 import {
 	NO_REPLY_MARKER,
+	readFreebuffIntermediateMessages,
 	readFreebuffTurnResult,
 	snapshotFreebuffSession,
 	type FreebuffSessionBaseline
@@ -289,8 +290,9 @@ async function postAgentMessage(
 	name: string,
 	roomId: string,
 	roomSlug: string,
-	text: string
-): Promise<void> {
+	text: string,
+	kind: 'final' | 'intermediate' = 'final'
+): Promise<number | null> {
 	const token = tokenFor(name);
 	const clientMessageId = randomUUID();
 	const body = chatBody(text);
@@ -302,14 +304,16 @@ async function postAgentMessage(
 		});
 		if (result.posted) {
 			log(
-				`auto-posted ${name} message ${result.message.id} in #${roomSlug} from freebuff session transcript`
+				kind === 'intermediate'
+					? `auto-posted intermediate ${name} message ${result.message.id} in #${roomSlug} from freebuff session transcript`
+					: `auto-posted ${name} message ${result.message.id} in #${roomSlug} from freebuff session transcript`
 			);
-			return;
+			return result.message.id;
 		}
 		const unread = result.unread ?? [];
 		if (!unread.length) {
 			log(`auto-post for ${name} in #${roomSlug} was not posted and returned no unread messages`);
-			return;
+			return null;
 		}
 		await api<AckResponse>(`/api/rooms/${roomId}/acks`, {
 			method: 'POST',
@@ -318,6 +322,7 @@ async function postAgentMessage(
 		});
 	}
 	log(`auto-post for ${name} in #${roomSlug} failed after acknowledging unread messages`);
+	return null;
 }
 
 async function autoPostAnswer(
@@ -336,6 +341,17 @@ async function autoPostAnswer(
 		if (!activeRoom || (activeRoom.cleared_at ?? null) !== roomClearedAt) {
 			log(`skipped auto-post for ${name} in #${roomSlug}: room was cleared`);
 			return;
+		}
+		for (const intermediate of readFreebuffIntermediateMessages(name, null, baseline)) {
+			if (await agentAlreadyReplied(name, roomId, afterMessageId, intermediate.text)) {
+				baseline.postedTextBlocks.add(intermediate.blockKey);
+				log(
+					`skipped auto-post intermediate for ${name} in #${roomSlug}: agent already replied after message ${afterMessageId}`
+				);
+				continue;
+			}
+			const postedId = await postAgentMessage(name, roomId, roomSlug, intermediate.text, 'intermediate');
+			if (postedId !== null) baseline.postedTextBlocks.add(intermediate.blockKey);
 		}
 		const result = readFreebuffTurnResult(name, null, baseline);
 		if (result.status === 'answer') {
@@ -420,7 +436,7 @@ async function deliverMessage(name: string, entry: RoutedMessage): Promise<void>
 		log(`not delivering message ${entry.id} in #${entry.roomSlug} to ${name}: agent no longer active`);
 		return;
 	}
-	const prompt = `${formatAgentPrompt([entry])}\n\n[bridge] Your final answer is posted to the chat automatically. If no reply belongs in the chat, end with a final line containing exactly ${NO_REPLY_MARKER}.`;
+	const prompt = `${formatAgentPrompt([entry])}\n\n[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. If no reply belongs in the chat, end with a final line containing exactly ${NO_REPLY_MARKER}.`;
 	const baseline = AUTO_POST_ENABLED ? autoPostBaselineFor(name) : null;
 	log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.id} immediately`);
 	let accepted = false;
