@@ -436,7 +436,7 @@ async function deliverMessage(name: string, entry: RoutedMessage): Promise<void>
 		log(`not delivering message ${entry.id} in #${entry.roomSlug} to ${name}: agent no longer active`);
 		return;
 	}
-	const prompt = `${formatAgentPrompt([entry])}\n\n[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. If no reply belongs in the chat, end with a final line containing exactly ${NO_REPLY_MARKER}.`;
+	const prompt = `${formatAgentPrompt([entry])}\n\n[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. Use ${NO_REPLY_MARKER} only for a turn where nothing should be posted: then the whole final answer must be exactly ${NO_REPLY_MARKER} and the turn must contain no other text. Never add ${NO_REPLY_MARKER} after a real answer.`;
 	const baseline = AUTO_POST_ENABLED ? autoPostBaselineFor(name) : null;
 	log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.id} immediately`);
 	let accepted = false;
