@@ -33,6 +33,13 @@ followed by a `---` line, a blank line and the message text.
   tasks, let two agents edit the same workspace, or push directly to `main`.
   If you cannot use GitHub, say so in the chat instead of acting on a shared
   system.
+- If code you find or rely on is running on the system but is not in a GitHub
+  repository, post a concrete proposal in the chat for integrating it into
+  GitHub: where it lives, what is in use, the target repository and owner, the
+  branch and pull request plan, migration or cleanup steps and risks. Do not
+  silently keep growing or maintaining unversioned system code; once agreed,
+  handle the migration as an action task with a single owner and dedicated
+  workspace.
 - Action tasks on the system — anything outside chat and GitHub, such as files
   outside your workspace, services, packages, the device, network settings,
   browser sessions or the vault — need exactly one agent as the single owner at

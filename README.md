@@ -545,8 +545,10 @@ instead; an empty or whitespace-only value behaves like unset.
   answer must be exactly `[no-reply]`, plus the team rule that research,
   planning and review are open to everyone in chat, repository changes prefer
   a GitHub branch and pull request in one dedicated workspace per task inside
-  the agent's own working directory, and a system action task starts only
-  after the chat has clearly named its single owner; the workspace chat skill
+  the agent's own working directory, code used on the system but not on GitHub
+  needs a chat proposal for integrating it into GitHub, and a system action
+  task starts only after the chat has clearly named its single owner; the
+  workspace chat skill
   instructs agents never to append `[no-reply]` to a real answer and to use it
   instead of acknowledgement-only replies so agent-to-agent chains terminate.
   Outbound replies therefore work even when the agent stops calling the chat
