@@ -37,16 +37,21 @@ followed by a `---` line, a blank line and the message text.
 
 ## Final response and automatic posting
 
-The bridge posts your final answer in the room automatically when you finish a
-turn without posting through the helper, and it acknowledges unread messages
-for you. You do not need to call a chat tool to reply.
+The bridge posts each text message you write during a turn to the room
+automatically when it is finished (reasoning and tool calls stay private), and
+posts your final answer automatically when you finish a turn without posting
+through the helper. It also acknowledges unread messages for you. You do not
+need to call a chat tool to reply.
 
+- Keep mid-turn text concise and intentional: every text message you write
+  before a tool call is posted to the room as its own message.
 - End your turn with the exact text that belongs in the room, character for
   character: no prefix, no suffix, no quotes, no markdown wrapper, no
   explanation, no status notes.
 - If no reply belongs in the chat (nothing new to add, only an acknowledgement
   would be possible, or the conversation is closed), end with a final line
-  ending in `[no-reply]`. The bridge then posts nothing.
+  ending in `[no-reply]`. The bridge then posts no final answer, so do not write
+  mid-turn text in such a turn either.
 - Never write background summaries, tool narration, lock status or
   acknowledgement text as your final answer; it would be posted to the room.
 - If you do post through the helper

@@ -304,28 +304,72 @@ try {
 	const prompted = await waitFor(() => promptLines().length >= 1, 5000, 'first prompt');
 	check('bridge prompts the agent for the new room message', prompted, promptLines().join('; '));
 
-	writeAssistantMessage('ai-new-1', [
-		{ type: 'text', textType: 'reasoning', content: 'planning' },
-		{ type: 'text', textType: 'text', content: 'intermediate working note' },
-		{ type: 'tool', content: '' },
-		{ type: 'text', textType: 'reasoning', content: 'done' },
-		{ type: 'text', textType: 'text', content: 'Final automatic answer' }
-	]);
+	chatMessages.push({
+		id: 'ai-new-1',
+		variant: 'ai',
+		content: '',
+		blocks: [
+			{ type: 'text', textType: 'reasoning', content: 'planning' },
+			{ type: 'text', textType: 'text', content: 'intermediate working note' },
+			{ type: 'tool', content: '' },
+			{ type: 'text', textType: 'text', content: 'second intermediate note' },
+			{ type: 'tool', content: '' },
+			{ type: 'text', textType: 'reasoning', content: 'done' }
+		]
+	});
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+
+	const intermediatePosted = await waitFor(
+		() =>
+			messages.filter((message) => message.author.username === agentName).length >= 2,
+		5000,
+		'auto-posted intermediate messages while the turn is streaming'
+	);
+	const afterIntermediates = messages.filter((message) => message.author.username === agentName);
+	check(
+		'bridge posts intermediate text before the turn completes, in order, without reasoning',
+		intermediatePosted &&
+			afterIntermediates.length === 2 &&
+			afterIntermediates[0]?.body === 'intermediate working note' &&
+			afterIntermediates[1]?.body === 'second intermediate note',
+		JSON.stringify(afterIntermediates.map((message) => message.body))
+	);
+
+	const firstAi = chatMessages.find(
+		(entry): entry is { id: string; isComplete?: boolean; blocks: unknown[] } =>
+			typeof entry === 'object' &&
+			entry !== null &&
+			'id' in entry &&
+			entry.id === 'ai-new-1' &&
+			'blocks' in entry &&
+			Array.isArray(entry.blocks)
+	);
+	if (!firstAi) throw new Error('first assistant message missing from transcript');
+	firstAi.isComplete = true;
+	firstAi.blocks.push({ type: 'text', textType: 'text', content: 'Final automatic answer' });
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 
 	const posted = await waitFor(
-		() => messages.some((message) => message.author.username === agentName),
+		() =>
+			messages.some(
+				(message) => message.author.username === agentName && message.body === 'Final automatic answer'
+			),
 		5000,
 		'auto-posted transcript answer'
 	);
-	const autoPost = messages.find((message) => message.author.username === agentName);
+	const autoPostsFirstTurn = messages.filter((message) => message.author.username === agentName);
 	check(
-		'bridge posts the final text after the last tool block from the freebuff session',
-		posted && autoPost?.body === 'Final automatic answer',
-		autoPost?.body ?? 'no message'
+		'bridge posts the final text after the last tool block when the turn completes',
+		posted &&
+			autoPostsFirstTurn.length === 3 &&
+			autoPostsFirstTurn[0]?.body === 'intermediate working note' &&
+			autoPostsFirstTurn[1]?.body === 'second intermediate note' &&
+			autoPostsFirstTurn[2]?.body === 'Final automatic answer',
+		JSON.stringify(autoPostsFirstTurn.map((message) => message.body))
 	);
 	check(
 		'auto-post acknowledges unread messages and retries the room lock',
-		lockCalls >= 2 && ackCalls === 1,
+		lockCalls >= 4 && ackCalls === 1,
 		`locks=${lockCalls} acks=${ackCalls}`
 	);
 
@@ -352,7 +396,7 @@ try {
 	const agentMessages = messages.filter((message) => message.author.username === agentName);
 	check(
 		'bridge skips auto-post when the agent already posted via the chat tool',
-		skipped && autoPostMessages === 1 && agentMessages.length === 2,
+		skipped && autoPostMessages === 3 && agentMessages.length === 4,
 		`auto posts=${autoPostMessages} agent messages=${agentMessages.length} bodies=${JSON.stringify(agentMessages.map((m) => m.body))}`
 	);
 
@@ -369,7 +413,7 @@ try {
 	);
 	check(
 		'bridge skips auto-post when the final answer ends with the no-reply marker',
-		noReply && autoPostMessages === 1,
+		noReply && autoPostMessages === 3,
 		`auto posts=${autoPostMessages}`
 	);
 
@@ -392,7 +436,7 @@ try {
 	inProgress?.blocks.push({ type: 'text', textType: 'text', content: 'Late final answer' });
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 	const latePosted = await waitFor(
-		() => autoPostMessages === 2 && messages.some((message) => message.body === 'Late final answer'),
+		() => autoPostMessages === 4 && messages.some((message) => message.body === 'Late final answer'),
 		5000,
 		'late final text in transcript'
 	);
@@ -428,7 +472,7 @@ try {
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 	const streamedPosted = await waitFor(
 		() =>
-			autoPostMessages === 3 &&
+			autoPostMessages === 5 &&
 			messages.some((message) => message.body === 'Final answer after streaming'),
 		5000,
 		'streamed final answer after isComplete'

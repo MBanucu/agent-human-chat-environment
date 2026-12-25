@@ -1,13 +1,21 @@
-// Read-only helpers for locating a freebuff chat session and extracting its final answer.
+// Read-only helpers for locating a freebuff chat session and extracting its intermediate and final answer text.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
 type JsonRecord = Record<string, unknown>;
+type ReplyTextBlock = JsonRecord & { content: string };
 
 export type FreebuffSessionBaseline = {
 	sessionDir: string;
 	aiMessageIds: Set<string>;
+	postedTextBlocks: Set<string>;
+};
+
+export type FreebuffIntermediateMessage = {
+	messageId: string;
+	blockKey: string;
+	text: string;
 };
 
 export type FreebuffTurnResult =
@@ -21,6 +29,23 @@ export const NO_REPLY_MARKER = '[no-reply]';
 
 function isRecord(value: unknown): value is JsonRecord {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isReplyTextBlock(block: unknown): block is ReplyTextBlock {
+	return (
+		isRecord(block) &&
+		block.type === 'text' &&
+		block.textType === 'text' &&
+		typeof block.content === 'string'
+	);
+}
+
+function lastToolBlockIndex(blocks: unknown[]): number {
+	for (let index = blocks.length - 1; index >= 0; index -= 1) {
+		const block = blocks[index];
+		if (isRecord(block) && block.type === 'tool') return index;
+	}
+	return -1;
 }
 
 function projectsRoot(): string {
@@ -83,35 +108,64 @@ export function snapshotFreebuffSession(
 ): FreebuffSessionBaseline | null {
 	const sessionDir = findFreebuffChatDir(agentName, cwd);
 	if (!sessionDir) return null;
-	return { sessionDir, aiMessageIds: aiMessageIds(sessionDir) };
+	return {
+		sessionDir,
+		aiMessageIds: aiMessageIds(sessionDir),
+		postedTextBlocks: new Set<string>()
+	};
 }
 
 function finalAnswerText(message: JsonRecord): string {
 	const blocks = Array.isArray(message.blocks) ? message.blocks : [];
-	let lastToolIndex = -1;
-	for (let index = blocks.length - 1; index >= 0; index -= 1) {
-		const block = blocks[index];
-		if (isRecord(block) && block.type === 'tool') {
-			lastToolIndex = index;
-			break;
-		}
-	}
+	const lastToolIndex = lastToolBlockIndex(blocks);
 	const parts: string[] = [];
 	for (const block of blocks.slice(lastToolIndex + 1)) {
-		if (
-			isRecord(block) &&
-			block.type === 'text' &&
-			block.textType === 'text' &&
-			typeof block.content === 'string'
-		) {
-			const text = block.content.trim();
-			if (text) parts.push(text);
-		}
+		if (!isReplyTextBlock(block)) continue;
+		const text = block.content.trim();
+		if (text) parts.push(text);
 	}
 	const fromBlocks = parts.join('\n').trim();
 	if (fromBlocks) return fromBlocks;
 	if (lastToolIndex === -1 && typeof message.content === 'string') return message.content.trim();
 	return '';
+}
+
+function firstNewAiMessage(
+	messages: JsonRecord[],
+	baseline: FreebuffSessionBaseline
+): JsonRecord | null {
+	for (const message of messages) {
+		if (message.variant !== 'ai' || typeof message.id !== 'string') continue;
+		if (baseline.aiMessageIds.has(message.id)) continue;
+		return message;
+	}
+	return null;
+}
+
+export function readFreebuffIntermediateMessages(
+	agentName: string,
+	cwd: string | null | undefined,
+	baseline: FreebuffSessionBaseline
+): FreebuffIntermediateMessage[] {
+	const sessionDir = findFreebuffChatDir(agentName, cwd) ?? baseline.sessionDir;
+	const messages = readSessionMessages(sessionDir);
+	if (!messages) return [];
+	const message = firstNewAiMessage(messages, baseline);
+	if (!message || typeof message.id !== 'string') return [];
+	const blocks = Array.isArray(message.blocks) ? message.blocks : [];
+	const lastToolIndex = lastToolBlockIndex(blocks);
+	if (lastToolIndex === -1) return [];
+	const result: FreebuffIntermediateMessage[] = [];
+	for (let index = 0; index < lastToolIndex; index += 1) {
+		const block = blocks[index];
+		if (!isReplyTextBlock(block)) continue;
+		const text = block.content.trim();
+		if (!text) continue;
+		const blockKey = `${message.id}:${index}`;
+		if (baseline.postedTextBlocks.has(blockKey)) continue;
+		result.push({ messageId: message.id, blockKey, text });
+	}
+	return result;
 }
 
 export function readFreebuffTurnResult(
