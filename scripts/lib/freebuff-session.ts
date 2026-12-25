@@ -122,25 +122,26 @@ export function readFreebuffTurnResult(
 	const sessionDir = findFreebuffChatDir(agentName, cwd) ?? baseline.sessionDir;
 	const messages = readSessionMessages(sessionDir);
 	if (!messages) return { status: 'pending' };
-	let latest: JsonRecord | null = null;
+	let next: JsonRecord | null = null;
 	for (const message of messages) {
 		if (message.variant !== 'ai' || typeof message.id !== 'string') continue;
 		if (baseline.aiMessageIds.has(message.id)) continue;
 		// Streaming transcripts can contain an AI entry before isComplete is written.
 		if (message.isComplete !== true) continue;
-		latest = message;
+		next = message;
+		break;
 	}
-	if (!latest || typeof latest.id !== 'string') return { status: 'pending' };
-	if (latest.userError) return { status: 'error', messageId: latest.id };
-	const text = finalAnswerText(latest);
-	if (!text) return { status: 'empty', messageId: latest.id };
+	if (!next || typeof next.id !== 'string') return { status: 'pending' };
+	if (next.userError) return { status: 'error', messageId: next.id };
+	const text = finalAnswerText(next);
+	if (!text) return { status: 'empty', messageId: next.id };
 	const lastLine = text
 		.split('\n')
 		.map((line) => line.trim())
 		.filter(Boolean)
 		.at(-1);
 	if (lastLine && /(^|\s)\[no-reply\]\s*$/i.test(lastLine)) {
-		return { status: 'no-reply', messageId: latest.id };
+		return { status: 'no-reply', messageId: next.id };
 	}
-	return { status: 'answer', messageId: latest.id, text };
+	return { status: 'answer', messageId: next.id, text };
 }

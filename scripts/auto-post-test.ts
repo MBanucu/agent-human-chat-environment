@@ -111,16 +111,22 @@ const chatMessages: unknown[] = [
 ];
 writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 
-function addMessage(author: 'michael' | typeof agentName, body: string): StubMessage {
+function addMessage(
+	author: 'michael' | typeof agentName | 'hermes',
+	body: string
+): StubMessage {
+	const authorInfo =
+		author === 'michael'
+			? { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' as const }
+			: author === 'hermes'
+				? { id: 'p-hermes-1', username: 'hermes', display_name: 'Hermes', kind: 'agent' as const }
+				: { id: 'p-agent-1', username: agentName, display_name: 'Freebuff 1', kind: 'agent' as const };
 	const message: StubMessage = {
 		id: nextMessageId,
 		room_id: room.id,
 		body,
 		created_at: new Date().toISOString(),
-		author:
-			author === 'michael'
-				? { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
-				: { id: 'p-agent-1', username: agentName, display_name: 'Freebuff 1', kind: 'agent' }
+		author: authorInfo
 	};
 	nextMessageId += 1;
 	messages.push(message);
@@ -257,6 +263,13 @@ function promptLines(): string[] {
 	return readFileSync(herdrLog, 'utf8')
 		.split('\n')
 		.filter((line) => line.startsWith('agent prompt '));
+}
+
+function promptBlocks(): string[] {
+	if (!existsSync(herdrLog)) return [];
+	return readFileSync(herdrLog, 'utf8')
+		.split(/\r?\n(?=agent prompt )/)
+		.filter((block) => block.startsWith('agent prompt '));
 }
 
 function writeAssistantMessage(id: string, blocks: unknown[]): void {
@@ -424,6 +437,73 @@ try {
 		'bridge treats a transcript message without isComplete as pending and posts it when complete',
 		streamedPosted && !stdout.includes('ai-new-5 has no final text'),
 		`auto posts=${autoPostMessages}`
+	);
+
+	const promptBlocksBeforeImmediate = promptBlocks().length;
+	const stateData = JSON.parse(readFileSync(herdrState, 'utf8')) as {
+		agents: { status?: string }[];
+	};
+	const stateAgent = stateData.agents[0];
+	if (stateAgent) stateAgent.status = 'working';
+	writeFileSync(herdrState, JSON.stringify(stateData), { mode: 0o600 });
+
+	addMessage('michael', 'Immediate while working one');
+	addMessage('michael', 'Immediate while working two');
+	const immediatePrompts = await waitFor(
+		() => promptBlocks().length >= promptBlocksBeforeImmediate + 2,
+		1500,
+		'immediate prompts while agent is working'
+	);
+	const immediateBlocks = promptBlocks().slice(
+		promptBlocksBeforeImmediate,
+		promptBlocksBeforeImmediate + 2
+	);
+	check(
+		'bridge prompts the agent immediately while it is still working',
+		immediatePrompts,
+		`${immediateBlocks.length} new prompt block(s)`
+	);
+	check(
+		'bridge sends each incoming message as its own prompt without batching',
+		immediateBlocks.length === 2 &&
+			immediateBlocks.every((block) => (block.match(/#\d+ \/ @/g) ?? []).length === 1) &&
+			immediateBlocks[0]?.includes('Immediate while working one') === true &&
+			immediateBlocks[1]?.includes('Immediate while working two') === true &&
+			!immediateBlocks.some((block) => block.includes('--wait')),
+		immediateBlocks.map((block) => block.split('\n')[0]).join(' | ')
+	);
+
+	const blocksBeforeNotices = promptBlocks().length;
+	const hermesNotices = [
+		'(no reply needed — no action from Hermes on this checkpoint)',
+		'💾 Self-improvement review: Skill test patched',
+		'↪ Redirected current run (iteration 4). I will adjust.',
+		'Stopped before this turn started. Your message was not processed.',
+		'⚡ Interrupting current task (iteration 1). I will respond shortly.',
+		'⚠️ Hermes already received a different message under this message id, so this version was not saved. Send it again as a new message to continue.'
+	];
+	const firstNoticeId = nextMessageId;
+	for (const notice of hermesNotices) addMessage('hermes', notice);
+	await sleep(600);
+	check(
+		'bridge ignores Hermes gateway notices and does not prompt agents for them',
+		promptBlocks().length === blocksBeforeNotices &&
+			hermesNotices.every((_, index) =>
+				stdout.includes(`ignored message ${firstNoticeId + index} in #general from hermes`)
+			),
+		`${promptBlocks().length - blocksBeforeNotices} prompt(s) for ${hermesNotices.length} notice(s)`
+	);
+	addMessage('hermes', 'Verified facts for the runbook: adapter lines 66-74 use a namespaced id.');
+	const substantivePrompted = await waitFor(
+		() => promptBlocks().length >= blocksBeforeNotices + 1,
+		3000,
+		'substantive Hermes prompt'
+	);
+	check(
+		'bridge still prompts agents for substantive Hermes messages',
+		substantivePrompted &&
+			(promptBlocks().at(-1)?.includes('Verified facts for the runbook') ?? false),
+		promptBlocks().at(-1)?.split('\n')[0] ?? 'no prompt'
 	);
 
 	const output = `${stdout}\n${stderr}`;

@@ -3,7 +3,17 @@
 // Runs chat-bridge.ts against a local HTTP stub and scripts/fake-herdr.ts.
 // Uses only temporary files and never touches the live service, DB, herdr or tokens.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -39,6 +49,9 @@ async function waitFor(
 const root = mkdtempSync(join(tmpdir(), 'bridge-clear-new-'));
 const configDir = join(root, 'config');
 const tokenDir = join(configDir, 'agents');
+const workspaceRoot = join(root, 'workspaces');
+const archiveRoot = join(root, 'archives');
+const templatesDir = join(scriptDir, '..', 'templates', 'agent-workspace');
 const stateFile = join(root, 'bridge-state.json');
 const herdrLog = join(root, 'fake-herdr.log');
 const herdrControl = join(root, 'fake-herdr-control.json');
@@ -48,6 +61,10 @@ const herdrBin = join(root, 'herdr');
 mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
 for (const name of agentNames) {
 	writeFileSync(join(tokenDir, `${name}.token`), `${tokens.get(name)}\n`, { mode: 0o600 });
+	const workspacePath = join(workspaceRoot, name);
+	mkdirSync(join(workspacePath, 'nested'), { recursive: true, mode: 0o700 });
+	writeFileSync(join(workspacePath, 'work.txt'), `work for ${name}\n`, { mode: 0o600 });
+	writeFileSync(join(workspacePath, 'nested', 'notes.md'), 'old notes\n', { mode: 0o600 });
 }
 writeFileSync(
 	herdrBin,
@@ -100,6 +117,10 @@ const bridgeEnv: NodeJS.ProcessEnv = {
 	...process.env,
 	AGENT_HUMAN_CHAT_ENVIRONMENT_URL: base,
 	AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR: configDir,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT: workspaceRoot,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_ARCHIVE_ROOT: archiveRoot,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR: templatesDir,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR: '/tmp/test-chat-repo',
 	CHAT_BRIDGE_STATE: stateFile,
 	CHAT_BRIDGE_POLL_MS: '100',
 	CHAT_BRIDGE_RESET_TIMEOUT_MS: '2000',
@@ -123,6 +144,15 @@ function promptLines(): string[] {
 
 function promptCount(name: string): number {
 	return promptLines().filter((line) => line.split(' ')[2] === name).length;
+}
+
+function archivedWorkspacePath(name: string): string | null {
+	if (!existsSync(archiveRoot)) return null;
+	for (const stamp of readdirSync(archiveRoot)) {
+		const candidate = join(archiveRoot, stamp, name);
+		if (existsSync(join(candidate, 'work.txt'))) return candidate;
+	}
+	return null;
 }
 
 try {
@@ -169,6 +199,44 @@ try {
 			agentNames.every((name) => promptCount(name) === 1) &&
 			firstLines.every((line) => /^agent prompt [a-z0-9_-]+ \/new$/.test(line)),
 		firstLines.join('; ')
+	);
+	check(
+		'clear archives each agent workspace before resetting it',
+		agentNames.every((name) => {
+			const archived = archivedWorkspacePath(name);
+			return (
+				archived !== null &&
+				readFileSync(join(archived, 'work.txt'), 'utf8') === `work for ${name}\n` &&
+				readFileSync(join(archived, 'nested', 'notes.md'), 'utf8') === 'old notes\n' &&
+				stdout.includes(`archived workspace for ${name} to ${archived}`)
+			);
+		})
+	);
+	check(
+		'clear reinstalls clean template workspaces with no old files',
+		agentNames.every((name) => {
+			const workspacePath = join(workspaceRoot, name);
+			const agentsFile = join(workspacePath, 'AGENTS.md');
+			const chatSkill = join(
+				workspacePath,
+				'.agents/skills/agent-human-chat-environment-chat/SKILL.md'
+			);
+			const memorySkill = join(
+				workspacePath,
+				'.agents/skills/agent-human-chat-environment-memory/SKILL.md'
+			);
+			return (
+				existsSync(agentsFile) &&
+				!existsSync(join(workspacePath, 'work.txt')) &&
+				!existsSync(join(workspacePath, 'nested')) &&
+				!readFileSync(agentsFile, 'utf8').includes('{{') &&
+				readFileSync(agentsFile, 'utf8').includes(`Freebuff ${name.split('-')[1]}`) &&
+				existsSync(chatSkill) &&
+				existsSync(memorySkill) &&
+				(statSync(workspacePath).mode & 0o777) === 0o700 &&
+				stdout.includes(`reinstalled clean workspace for ${name}`)
+			);
+		})
 	);
 
 	writeFileSync(
