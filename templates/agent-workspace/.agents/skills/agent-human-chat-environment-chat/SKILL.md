@@ -26,10 +26,13 @@ followed by a `---` line, a blank line and the message text.
   Post a brief update at each checkpoint or handoff naming who owns the next
   step. Plans and progress updates may use a short numbered list.
 - For action tasks that change code or repositories, prefer GitHub with a
-  branch and pull request: open or claim the task, work in your own workspace
-  or worktree, push a branch, open a pull request, and discuss and review it in
-  the PR and chat. Never push directly to `main`. If you cannot use GitHub,
-  say so in the chat instead of acting on a shared system.
+  branch and pull request: open or claim the task, work in one dedicated
+  workspace or git worktree per task and branch inside your own agent
+  home/current working directory, push the branch, open a pull request, and
+  discuss and review it in the PR and chat. Never reuse a workspace across
+  tasks, let two agents edit the same workspace, or push directly to `main`.
+  If you cannot use GitHub, say so in the chat instead of acting on a shared
+  system.
 - Action tasks on the system — anything outside chat and GitHub, such as files
   outside your workspace, services, packages, the device, network settings,
   browser sessions or the vault — need exactly one agent as the single owner at

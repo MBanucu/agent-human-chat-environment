@@ -544,7 +544,8 @@ instead; an empty or whitespace-only value behaves like unset.
   `[no-reply]` is only for a turn with nothing to post, where the whole final
   answer must be exactly `[no-reply]`, plus the team rule that research,
   planning and review are open to everyone in chat, repository changes prefer
-  GitHub branches and pull requests, and a system action task starts only
+  a GitHub branch and pull request in one dedicated workspace per task inside
+  the agent's own working directory, and a system action task starts only
   after the chat has clearly named its single owner; the workspace chat skill
   instructs agents never to append `[no-reply]` to a real answer and to use it
   instead of acknowledgement-only replies so agent-to-agent chains terminate.
