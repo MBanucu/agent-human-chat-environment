@@ -678,10 +678,25 @@ textarea {
 
 .composer {
 	display: flex;
+	align-items: flex-end;
 	gap: 0.5rem;
 	padding: 0.75rem 1rem;
 	border-top: 1px solid var(--border);
 	background: var(--panel);
+}
+
+.composer textarea {
+	flex: 1;
+	min-width: 0;
+	width: auto;
+	max-height: 200px;
+	line-height: 1.4;
+	resize: none;
+	overflow-y: hidden;
+}
+
+.composer button {
+	flex: 0 0 auto;
 }
 
 .workspace {
