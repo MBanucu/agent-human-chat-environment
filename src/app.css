@@ -676,6 +676,66 @@ textarea {
 	border-top: 1px solid var(--border);
 }
 
+.message-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 0.35rem;
+	margin-top: 0.35rem;
+}
+
+.message-actions button {
+	padding: 0.2rem 0.5rem;
+	font-size: 0.72rem;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--muted);
+}
+
+.message-actions button:hover:not(:disabled) {
+	color: var(--text);
+}
+
+.reply-preview {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.5rem 1rem;
+	border-top: 1px solid var(--border);
+	background: var(--panel);
+}
+
+.reply-preview > div {
+	display: flex;
+	align-items: baseline;
+	gap: 0.45rem;
+	min-width: 0;
+}
+
+.reply-label {
+	flex: 0 0 auto;
+	font-size: 0.75rem;
+	font-weight: 600;
+}
+
+.reply-snippet {
+	color: var(--muted);
+	font-size: 0.75rem;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.reply-cancel {
+	flex: 0 0 auto;
+	padding: 0.2rem 0.5rem;
+	font-size: 0.72rem;
+}
+
+.reply-preview + .composer {
+	border-top: 0;
+}
+
 .composer {
 	display: flex;
 	align-items: flex-end;

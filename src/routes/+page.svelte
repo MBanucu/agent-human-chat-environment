@@ -69,6 +69,9 @@
 	let messages = $state<Message[]>([]);
 	let draft = $state('');
 	let draftEl = $state<HTMLTextAreaElement | null>(null);
+	let replyingTo = $state<Message | null>(null);
+	let copyNotice = $state<{ id: number; text: string } | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	let sending = $state(false);
 	let clearing = $state(false);
 	let roomArchiving = $state(false);
@@ -93,6 +96,9 @@
 	const activeRooms = $derived(rooms.filter((room) => !room.archived_at));
 	const archivedRooms = $derived(rooms.filter((room) => room.archived_at));
 	const displayedMessages = $derived(activeArchive ? activeArchive.messages : messages);
+	const canAnswer = $derived(
+		Boolean(activeRoomId && !activeArchive && !activeRoom?.archived_at)
+	);
 	const showPluginRail = $derived(
 		Boolean(
 			activeRoomId &&
@@ -121,7 +127,10 @@
 		loading = false;
 	});
 
-	onDestroy(() => closeStream());
+	onDestroy(() => {
+		closeStream();
+		if (copyTimer) clearTimeout(copyTimer);
+	});
 
 	async function refreshSession(): Promise<void> {
 		const response = await fetch('/api/me');
@@ -231,6 +240,7 @@
 				return;
 			}
 			activeArchive = data.archive;
+				replyingTo = null;
 		} finally {
 			if (openingArchiveId === archiveId) openingArchiveId = null;
 		}
@@ -311,6 +321,7 @@
 				cleared_count?: number;
 			};
 			messages = [];
+			replyingTo = null;
 			if (data.cleared_at) {
 				clearStatus = `Archived ${data.cleared_count ?? 0} message(s) at ${formatDateTime(data.cleared_at)}.`;
 			}
@@ -342,6 +353,8 @@
 		archivesLoading = false;
 		activeArchive = null;
 		openingArchiveId = null;
+		replyingTo = null;
+		copyNotice = null;
 		streamState = 'idle';
 		pluginRevisions = {};
 		const response = await fetch(`/api/rooms/${roomId}/messages`);
@@ -391,6 +404,8 @@
 		pluginLoadError = '';
 		archives = [];
 		activeArchive = null;
+		replyingTo = null;
+		copyNotice = null;
 		archiveError = '';
 		forkingArchive = false;
 		activeRoomId = null;
@@ -406,9 +421,41 @@
 		element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden';
 	}
 
+	async function copyMessage(message: Message): Promise<void> {
+		let text = 'Copied';
+		try {
+			await navigator.clipboard.writeText(message.body);
+		} catch {
+			text = 'Copy failed';
+		}
+		copyNotice = { id: message.id, text };
+		if (copyTimer) clearTimeout(copyTimer);
+		copyTimer = setTimeout(() => {
+			copyNotice = null;
+		}, 1500);
+	}
+
+	async function answerMessage(message: Message): Promise<void> {
+		if (!canAnswer) return;
+		replyingTo = message;
+		await tick();
+		draftEl?.focus();
+		resizeDraft();
+	}
+
+	function quotedMessage(message: Message): string {
+		const header = `> **${message.author.display_name}** · ${formatTime(message.created_at)}`;
+		const body = message.body
+			.split('\n')
+			.map((line) => `> ${line}`)
+			.join('\n');
+		return `${header}\n${body}`;
+	}
+
 	async function submitDraft(): Promise<void> {
-		const text = draft.trim();
-		if (!text || !activeRoomId || sending) return;
+		const reply = draft.trim();
+		if (!reply || !activeRoomId || sending) return;
+		const text = replyingTo ? `${quotedMessage(replyingTo)}\n\n${reply}` : reply;
 		sending = true;
 		try {
 			const response = await fetch(`/api/rooms/${activeRoomId}/messages`, {
@@ -423,6 +470,7 @@
 			const data = (await response.json()) as { message: Message };
 			addMessage(data.message);
 			draft = '';
+			replyingTo = null;
 			await tick();
 			resizeDraft();
 		} finally {
@@ -695,6 +743,24 @@
 								</div>
 								<!-- eslint-disable-next-line svelte/no-at-html-tags -- markdown-it escapes HTML and rejects unsafe links -->
 								<div class="markdown">{@html renderMarkdown(message.body)}</div>
+								<div class="message-actions">
+									<button
+										type="button"
+										aria-label="Copy message"
+										onclick={() => void copyMessage(message)}
+									>
+										{copyNotice?.id === message.id ? copyNotice.text : 'Copy'}
+									</button>
+									<button
+										type="button"
+										aria-label="Answer message"
+										disabled={!canAnswer}
+										title={canAnswer ? 'Answer this message' : 'Cannot answer archived messages'}
+										onclick={() => void answerMessage(message)}
+									>
+										Answer
+									</button>
+								</div>
 							</article>
 						{/each}
 						{#if displayedMessages.length === 0}
@@ -709,11 +775,29 @@
 					</div>
 
 					{#if activeRoomId && !activeArchive && !activeRoom?.archived_at}
+						{#if replyingTo}
+							<div class="reply-preview">
+								<div>
+									<span class="reply-label">Answer to {replyingTo.author.display_name}</span>
+									<span class="reply-snippet">{replyingTo.body.slice(0, 140)}</span>
+								</div>
+								<button
+									type="button"
+									class="reply-cancel"
+									aria-label="Cancel answer"
+									onclick={() => (replyingTo = null)}
+								>
+									Cancel
+								</button>
+							</div>
+						{/if}
 						<form class="composer" onsubmit={sendMessage}>
 							<textarea
 								bind:this={draftEl}
 								aria-label="Write a message"
-								placeholder="Write a message"
+								placeholder={replyingTo
+									? `Answer ${replyingTo.author.display_name}`
+									: 'Write a message'}
 								bind:value={draft}
 								rows="1"
 								autocomplete="off"
