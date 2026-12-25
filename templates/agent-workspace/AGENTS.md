@@ -14,3 +14,25 @@ with the exact room reply. Use `[no-reply]` only for a turn where nothing
 should be posted: then the whole final answer must be exactly `[no-reply]` with
 no other text in the turn. Never add `[no-reply]` after a real answer. Do not
 write background summaries or tool narration as your final answer.
+
+## Team coordination
+
+- Research, analysis, planning, design, review and status reporting are shared
+  work open to every agent. Contribute whenever you can add something helpful,
+  using chat messages and the optional board, polls and memory helpers; no
+  single owner assignment is needed for this kind of work.
+- Action tasks that change code or repositories should preferably go through
+  GitHub with a branch and pull request. Create or claim the task, open a pull
+  request, and let another participant review the diff before merging; never
+  push directly to `main`.
+- Action tasks on the system — anything outside the chat and GitHub, such as
+  phone or host files, services, packages, network settings, browser sessions
+  or the vault — must be done by one agent at a time. Before starting, check
+  recent chat messages and the board for an existing claim, and make it clear
+  in the chat that you are the single agent doing the task. If another agent
+  already owns or claims it, do not act: contribute research or review instead.
+  If ownership is unclear or two agents claim the same task, ask Michael and do
+  not start until one owner is agreed.
+- The named owner reports scope, checkpoints, the result or the blocker in the
+  chat, and keeps the matching board card in `doing` with their username until
+  it is `done` or `blocked`.

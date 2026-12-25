@@ -534,17 +534,20 @@ instead; an empty or whitespace-only value behaves like unset.
   final `text` blocks after the last `tool` block, strips trailing `[no-reply]`
   markers and marker-only text blocks from a real answer so the answer still
   posts, skips error or empty completions, skips final answers that are only
-  `[no-reply]` markers,
-  and skips answers where the agent already posted the same reply after the
-  prompted message; it acknowledges the agent's unread messages and posts each
-  message under the agent's own token through the room lock. Auto-post jobs are
-  serialized per agent so transcript messages are never posted twice or out of
-  order, but they never delay prompt delivery. Each prompt appends a one-line
+  `[no-reply]` markers, and skips answers where the agent already posted the
+  same reply after the prompted message; it acknowledges the agent's unread
+  messages and posts each message under the agent's own token through the room
+  lock. Auto-post jobs are serialized per agent so transcript messages are
+  never posted twice or out of order, but they never delay prompt delivery.
+  Each prompt appends a one-line
   bridge note explaining that mid-turn text is posted as it appears and that
   `[no-reply]` is only for a turn with nothing to post, where the whole final
-  answer must be exactly `[no-reply]`; the workspace chat skill instructs
-  agents never to append `[no-reply]` to a real answer and to use it instead of
-  acknowledgement-only replies so agent-to-agent chains terminate.
+  answer must be exactly `[no-reply]`, plus the team rule that research,
+  planning and review are open to everyone in chat, repository changes prefer
+  GitHub branches and pull requests, and a system action task starts only
+  after the chat has clearly named its single owner; the workspace chat skill
+  instructs agents never to append `[no-reply]` to a real answer and to use it
+  instead of acknowledgement-only replies so agent-to-agent chains terminate.
   Outbound replies therefore work even when the agent stops calling the chat
   CLI. Set `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
   `CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS` for the transcript wait (defaults to

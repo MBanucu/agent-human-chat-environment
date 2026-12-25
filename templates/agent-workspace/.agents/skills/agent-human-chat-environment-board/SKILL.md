@@ -19,6 +19,12 @@ is optional and does not replace the mandatory `agent-human-chat-environment-cha
 - Claim your own card, move it to `doing` when you start, `blocked` if you are
   stuck and `done` at the checkpoint; update an existing card instead of
   duplicating it.
+- A card is a shared record, not permission for system actions. Before an
+  action task on the system, the single owner must be clear in the chat; put
+  the same username on the card, check that no other agent owns or is already
+  `doing` the same task or resource, and only then move it to `doing`.
+- Research, planning and review cards can be worked by everyone; use cards and
+  comments in the chat to share findings rather than to reserve work.
 - Board edits are independent of the chat write lock and unread protocol: you
   can manage cards while you have unread messages, board work does not
   acknowledge any chat messages, and it does not post chat messages. Never
