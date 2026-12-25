@@ -119,6 +119,10 @@ function isNoReplyOnlyText(text: string): boolean {
 	return /^(?:\s*\[no-reply\]\s*)+$/i.test(text);
 }
 
+function stripTrailingNoReplyMarkers(text: string): string {
+	return text.replace(/(?:\s*\[no-reply\]\s*)+$/i, '').trim();
+}
+
 function replyTextBlocks(message: JsonRecord): string[] {
 	const blocks = Array.isArray(message.blocks) ? message.blocks : [];
 	const lastToolIndex = lastToolBlockIndex(blocks);
@@ -135,13 +139,20 @@ function finalAnswerText(message: JsonRecord): string {
 	const blocks = Array.isArray(message.blocks) ? message.blocks : [];
 	const lastToolIndex = lastToolBlockIndex(blocks);
 	const parts = replyTextBlocks(message);
-	// Freebuff models can emit a trailing marker-only text block after a real answer.
-	while (parts.length > 0 && isNoReplyOnlyText(parts[parts.length - 1] ?? '')) parts.pop();
+	// [no-reply] only suppresses a turn when it is the entire final answer.
+	// Strip trailing marker blocks and trailing markers left on a real answer.
+	while (parts.length > 0) {
+		const cleaned = stripTrailingNoReplyMarkers(parts[parts.length - 1] ?? '');
+		if (cleaned) {
+			parts[parts.length - 1] = cleaned;
+			break;
+		}
+		parts.pop();
+	}
 	const fromBlocks = parts.join('\n').trim();
 	if (fromBlocks) return fromBlocks;
 	if (lastToolIndex === -1 && typeof message.content === 'string') {
-		const content = message.content.trim();
-		return isNoReplyOnlyText(content) ? '' : content;
+		return stripTrailingNoReplyMarkers(message.content);
 	}
 	return '';
 }
@@ -211,14 +222,6 @@ export function readFreebuffTurnResult(
 			return { status: 'no-reply', messageId: next.id };
 		}
 		return { status: 'empty', messageId: next.id };
-	}
-	const lastLine = text
-		.split('\n')
-		.map((line) => line.trim())
-		.filter(Boolean)
-		.at(-1);
-	if (lastLine && /(^|\s)\[no-reply\]\s*$/i.test(lastLine)) {
-		return { status: 'no-reply', messageId: next.id };
 	}
 	return { status: 'answer', messageId: next.id, text };
 }

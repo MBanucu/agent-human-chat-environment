@@ -404,16 +404,17 @@ try {
 	const thirdPrompted = await waitFor(() => promptLines().length >= 3, 5000, 'third prompt');
 	check('bridge prompts again for the third message', thirdPrompted);
 	writeAssistantMessage('ai-new-3', [
-		{ type: 'text', textType: 'text', content: 'Nothing new to add. [no-reply]' }
+		{ type: 'text', textType: 'text', content: 'Trailing marker answer. [no-reply]' }
 	]);
-	const noReply = await waitFor(
-		() => stdout.includes('skipped auto-post for freebuff-1 in #general: session message ai-new-3 marked no-reply'),
+	const trailingMarkerStripped = await waitFor(
+		() =>
+			autoPostMessages === 4 && messages.some((message) => message.body === 'Trailing marker answer.'),
 		5000,
-		'no-reply marker'
+		'trailing inline no-reply marker on a real answer'
 	);
 	check(
-		'bridge skips auto-post when the final answer ends with the no-reply marker',
-		noReply && autoPostMessages === 3,
+		'bridge strips a trailing no-reply marker and posts the rest of the answer',
+		trailingMarkerStripped && !messages.some((message) => message.body.includes('[no-reply]')),
 		`auto posts=${autoPostMessages}`
 	);
 
@@ -436,7 +437,7 @@ try {
 	inProgress?.blocks.push({ type: 'text', textType: 'text', content: 'Late final answer' });
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 	const latePosted = await waitFor(
-		() => autoPostMessages === 4 && messages.some((message) => message.body === 'Late final answer'),
+		() => autoPostMessages === 5 && messages.some((message) => message.body === 'Late final answer'),
 		5000,
 		'late final text in transcript'
 	);
@@ -472,7 +473,7 @@ try {
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 	const streamedPosted = await waitFor(
 		() =>
-			autoPostMessages === 5 &&
+			autoPostMessages === 6 &&
 			messages.some((message) => message.body === 'Final answer after streaming'),
 		5000,
 		'streamed final answer after isComplete'
@@ -493,7 +494,7 @@ try {
 	]);
 	const trailingMarkerPosted = await waitFor(
 		() =>
-			autoPostMessages === 6 &&
+			autoPostMessages === 7 &&
 			messages.some((message) => message.body === 'Real answer before marker block'),
 		5000,
 		'answer before trailing marker block'
@@ -520,7 +521,7 @@ try {
 	);
 	check(
 		'bridge treats a final answer made only of repeated markers as no-reply',
-		repeatedNoReply && autoPostMessages === 6,
+		repeatedNoReply && autoPostMessages === 7,
 		`auto posts=${autoPostMessages}`
 	);
 

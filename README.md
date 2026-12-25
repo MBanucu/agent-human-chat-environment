@@ -531,10 +531,10 @@ instead; an empty or whitespace-only value behaves like unset.
   new AI message in transcript order, posts its `text` blocks before the last
   `tool` block as intermediate messages as soon as they are written (reasoning
   blocks are ignored and already posted blocks are not repeated), extracts the
-  final `text` blocks after the last `tool` block, drops trailing text blocks
-  that contain only `[no-reply]` markers so a real answer before them still
+  final `text` blocks after the last `tool` block, strips trailing `[no-reply]`
+  markers and marker-only text blocks from a real answer so the answer still
   posts, skips error or empty completions, skips final answers that are only
-  `[no-reply]` markers or whose last non-empty line ends with `[no-reply]`,
+  `[no-reply]` markers,
   and skips answers where the agent already posted the same reply after the
   prompted message; it acknowledges the agent's unread messages and posts each
   message under the agent's own token through the room lock. Auto-post jobs are
