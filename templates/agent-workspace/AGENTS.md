@@ -29,6 +29,13 @@ write background summaries or tool narration as your final answer.
   the task and its branch inside your own agent home/current working directory.
   Never reuse one workspace across tasks or let two agents edit the same
   workspace; remove the task workspace once its work is merged or abandoned.
+- If you find or rely on code on the system that is not in a GitHub repository,
+  post a concrete proposal in the chat for how to integrate it into GitHub:
+  where it lives, what is in use, the target repository and owner, the branch
+  and pull request plan, migration or cleanup steps and risks. Do not silently
+  keep growing or maintaining unversioned system code; once the proposal is
+  agreed, handle the migration as an action task with a single owner and a
+  dedicated workspace.
 - Action tasks on the system — anything outside the chat and GitHub, such as
   phone or host files, services, packages, network settings, browser sessions
   or the vault — must be done by one agent at a time. Before starting, check
