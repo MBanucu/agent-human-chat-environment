@@ -115,7 +115,11 @@ export function snapshotFreebuffSession(
 	};
 }
 
-function finalAnswerText(message: JsonRecord): string {
+function isNoReplyOnlyText(text: string): boolean {
+	return /^(?:\s*\[no-reply\]\s*)+$/i.test(text);
+}
+
+function replyTextBlocks(message: JsonRecord): string[] {
 	const blocks = Array.isArray(message.blocks) ? message.blocks : [];
 	const lastToolIndex = lastToolBlockIndex(blocks);
 	const parts: string[] = [];
@@ -124,9 +128,21 @@ function finalAnswerText(message: JsonRecord): string {
 		const text = block.content.trim();
 		if (text) parts.push(text);
 	}
+	return parts;
+}
+
+function finalAnswerText(message: JsonRecord): string {
+	const blocks = Array.isArray(message.blocks) ? message.blocks : [];
+	const lastToolIndex = lastToolBlockIndex(blocks);
+	const parts = replyTextBlocks(message);
+	// Freebuff models can emit a trailing marker-only text block after a real answer.
+	while (parts.length > 0 && isNoReplyOnlyText(parts[parts.length - 1] ?? '')) parts.pop();
 	const fromBlocks = parts.join('\n').trim();
 	if (fromBlocks) return fromBlocks;
-	if (lastToolIndex === -1 && typeof message.content === 'string') return message.content.trim();
+	if (lastToolIndex === -1 && typeof message.content === 'string') {
+		const content = message.content.trim();
+		return isNoReplyOnlyText(content) ? '' : content;
+	}
 	return '';
 }
 
@@ -188,7 +204,14 @@ export function readFreebuffTurnResult(
 	if (!next || typeof next.id !== 'string') return { status: 'pending' };
 	if (next.userError) return { status: 'error', messageId: next.id };
 	const text = finalAnswerText(next);
-	if (!text) return { status: 'empty', messageId: next.id };
+	if (!text) {
+		const blocks = replyTextBlocks(next);
+		const content = typeof next.content === 'string' ? next.content.trim() : '';
+		if (blocks.every(isNoReplyOnlyText) && (blocks.length > 0 || isNoReplyOnlyText(content))) {
+			return { status: 'no-reply', messageId: next.id };
+		}
+		return { status: 'empty', messageId: next.id };
+	}
 	const lastLine = text
 		.split('\n')
 		.map((line) => line.trim())

@@ -531,17 +531,20 @@ instead; an empty or whitespace-only value behaves like unset.
   new AI message in transcript order, posts its `text` blocks before the last
   `tool` block as intermediate messages as soon as they are written (reasoning
   blocks are ignored and already posted blocks are not repeated), extracts the
-  final `text` blocks after the last `tool` block, skips error or empty
-  completions, skips answers whose last non-empty line ends with `[no-reply]`,
+  final `text` blocks after the last `tool` block, drops trailing text blocks
+  that contain only `[no-reply]` markers so a real answer before them still
+  posts, skips error or empty completions, skips final answers that are only
+  `[no-reply]` markers or whose last non-empty line ends with `[no-reply]`,
   and skips answers where the agent already posted the same reply after the
   prompted message; it acknowledges the agent's unread messages and posts each
   message under the agent's own token through the room lock. Auto-post jobs are
   serialized per agent so transcript messages are never posted twice or out of
   order, but they never delay prompt delivery. Each prompt appends a one-line
-  bridge note explaining that mid-turn text is posted as it appears and that a
-  final `[no-reply]` line suppresses the final answer; the workspace chat skill
-  instructs agents to keep mid-turn text intentional and to use `[no-reply]`
-  instead of acknowledgement-only replies so agent-to-agent chains terminate.
+  bridge note explaining that mid-turn text is posted as it appears and that
+  `[no-reply]` is only for a turn with nothing to post, where the whole final
+  answer must be exactly `[no-reply]`; the workspace chat skill instructs
+  agents never to append `[no-reply]` to a real answer and to use it instead of
+  acknowledgement-only replies so agent-to-agent chains terminate.
   Outbound replies therefore work even when the agent stops calling the chat
   CLI. Set `CHAT_BRIDGE_AUTO_POST=0` to disable this fallback,
   `CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS` for the transcript wait (defaults to

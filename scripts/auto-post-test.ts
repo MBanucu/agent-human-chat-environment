@@ -483,6 +483,47 @@ try {
 		`auto posts=${autoPostMessages}`
 	);
 
+	addMessage('michael', 'Sixth question');
+	const sixthPrompted = await waitFor(() => promptLines().length >= 6, 5000, 'sixth prompt');
+	check('bridge prompts again for the sixth message', sixthPrompted);
+	writeAssistantMessage('ai-new-6', [
+		{ type: 'text', textType: 'text', content: 'Real answer before marker block' },
+		{ type: 'text', textType: 'reasoning', content: 'Nothing else to add. [no-reply]' },
+		{ type: 'text', textType: 'text', content: '[no-reply]' }
+	]);
+	const trailingMarkerPosted = await waitFor(
+		() =>
+			autoPostMessages === 6 &&
+			messages.some((message) => message.body === 'Real answer before marker block'),
+		5000,
+		'answer before trailing marker block'
+	);
+	check(
+		'bridge drops a trailing marker-only text block and still posts the real answer',
+		trailingMarkerPosted && !messages.some((message) => message.body.includes('[no-reply]')),
+		`auto posts=${autoPostMessages}`
+	);
+
+	addMessage('michael', 'Seventh question');
+	const seventhPrompted = await waitFor(() => promptLines().length >= 7, 5000, 'seventh prompt');
+	check('bridge prompts again for the seventh message', seventhPrompted);
+	writeAssistantMessage('ai-new-7', [
+		{ type: 'text', textType: 'text', content: '[no-reply][no-reply]' }
+	]);
+	const repeatedNoReply = await waitFor(
+		() =>
+			stdout.includes(
+				'skipped auto-post for freebuff-1 in #general: session message ai-new-7 marked no-reply'
+			),
+		5000,
+		'repeated no-reply marker'
+	);
+	check(
+		'bridge treats a final answer made only of repeated markers as no-reply',
+		repeatedNoReply && autoPostMessages === 6,
+		`auto posts=${autoPostMessages}`
+	);
+
 	const promptBlocksBeforeImmediate = promptBlocks().length;
 	const stateData = JSON.parse(readFileSync(herdrState, 'utf8')) as {
 		agents: { status?: string }[];

@@ -49,9 +49,12 @@ need to call a chat tool to reply.
   character: no prefix, no suffix, no quotes, no markdown wrapper, no
   explanation, no status notes.
 - If no reply belongs in the chat (nothing new to add, only an acknowledgement
-  would be possible, or the conversation is closed), end with a final line
-  ending in `[no-reply]`. The bridge then posts no final answer, so do not write
-  mid-turn text in such a turn either.
+  would be possible, or the conversation is closed), the entire final answer
+  must be exactly `[no-reply]` and the turn must contain no other text,
+  mid-turn or final. The bridge posts nothing from such a turn.
+- Never append `[no-reply]` to a real answer, add it as a separate trailing
+  text block, or include it anywhere in a turn that has other reply text: a
+  `[no-reply]` marker suppresses the whole turn's final answer.
 - Never write background summaries, tool narration, lock status or
   acknowledgement text as your final answer; it would be posted to the room.
 - If you do post through the helper
