@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import type { Component } from 'svelte';
 	import type { PluginPanelProps } from '../lib/plugin-ui';
+	import { renderMarkdown } from '../lib/markdown';
 
 	type Participant = {
 		id: string;
@@ -670,7 +671,8 @@
 									<strong>{message.author.display_name}</strong>
 									<span>{formatTime(message.created_at)}</span>
 								</div>
-								<p>{message.body}</p>
+								<!-- eslint-disable-next-line svelte/no-at-html-tags -- markdown-it escapes HTML and rejects unsafe links -->
+								<div class="markdown">{@html renderMarkdown(message.body)}</div>
 							</article>
 						{/each}
 						{#if displayedMessages.length === 0}
