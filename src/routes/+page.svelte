@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
 	import type { Component } from 'svelte';
 	import type { PluginPanelProps } from '../lib/plugin-ui';
@@ -68,6 +68,7 @@
 	let activeRoomId = $state<string | null>(null);
 	let messages = $state<Message[]>([]);
 	let draft = $state('');
+	let draftEl = $state<HTMLTextAreaElement | null>(null);
 	let sending = $state(false);
 	let clearing = $state(false);
 	let roomArchiving = $state(false);
@@ -396,6 +397,15 @@
 		streamState = 'idle';
 	}
 
+	function resizeDraft(): void {
+		const element = draftEl;
+		if (!element) return;
+		element.style.height = 'auto';
+		const maxHeight = 200;
+		element.style.height = `${Math.min(element.scrollHeight, maxHeight)}px`;
+		element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden';
+	}
+
 	async function sendMessage(event: SubmitEvent): Promise<void> {
 		event.preventDefault();
 		const text = draft.trim();
@@ -414,6 +424,8 @@
 			const data = (await response.json()) as { message: Message };
 			addMessage(data.message);
 			draft = '';
+			await tick();
+			resizeDraft();
 		} finally {
 			sending = false;
 		}
@@ -688,7 +700,15 @@
 
 					{#if activeRoomId && !activeArchive && !activeRoom?.archived_at}
 						<form class="composer" onsubmit={sendMessage}>
-							<input placeholder="Write a message" bind:value={draft} autocomplete="off" />
+							<textarea
+								bind:this={draftEl}
+								aria-label="Write a message"
+								placeholder="Write a message"
+								bind:value={draft}
+								rows="1"
+								autocomplete="off"
+								oninput={resizeDraft}
+							></textarea>
 							<button type="submit" disabled={sending || !draft.trim()}>Send</button>
 						</form>
 					{/if}
