@@ -26,9 +26,9 @@ write background summaries or tool narration as your final answer.
   request, and let another participant review the diff before merging; never
   push directly to `main`.
 - Use one workspace per task: create a dedicated checkout or git worktree for
-  the task and its branch. Never reuse one workspace across tasks or let two
-  agents edit the same workspace; remove the task workspace once its work is
-  merged or abandoned.
+  the task and its branch inside your own agent home/current working directory.
+  Never reuse one workspace across tasks or let two agents edit the same
+  workspace; remove the task workspace once its work is merged or abandoned.
 - Action tasks on the system — anything outside the chat and GitHub, such as
   phone or host files, services, packages, network settings, browser sessions
   or the vault — must be done by one agent at a time. Before starting, check
