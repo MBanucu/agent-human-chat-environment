@@ -21,6 +21,7 @@
 		"verify": "npm run check && npm run lint && npm run build",
 		"provision": "node ./scripts/provision.ts",
 		"smoke": "node ./scripts/smoke.ts",
+		"browsermcp": "node ./scripts/browsermcp.ts",
 		"test:queue": "node ./scripts/lock-queue-test.ts",
 		"test:board": "node ./scripts/board-test.ts",
 		"test:polls": "node ./scripts/poll-test.ts",

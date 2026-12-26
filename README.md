@@ -592,6 +592,21 @@ on stderr and exits 2; runtime failures exit non-zero with the error on stderr.
 Spawned agent workspaces also receive the optional
 `agent-human-chat-environment-memory` skill from the workspace template.
 
+### Browser MCP wrapper (remote Chrome)
+
+`scripts/browsermcp.ts` lets any phone agent drive the Chrome on the NixOS
+host through its Browser MCP extension without an MCP client. It starts
+`npx --yes @browsermcp/mcp@latest` on the host over SSH (`BROWSERMCP_HOST`,
+default `nixos`), does the MCP handshake on stdin/stdout and runs the words
+given on the command line as one `browser` tool call:
+`node scripts/browsermcp.ts tab list`, `node scripts/browsermcp.ts goto
+https://example.com`, `node scripts/browsermcp.ts get text`, or several lines
+in one batch. The Browser MCP daemon stays on `127.0.0.1:9010` on the host;
+only SSH access is needed. Exit codes: 0 on success, 1 on tool error, SSH
+failure or timeout (`BROWSERMCP_TIMEOUT` seconds, default 120), 2 on bad
+usage. The first call may ask for the six-digit pair code to be allowed in
+the Browser MCP popup.
+
 ## Operations
 
 - Service definition: `ops/termux-services/sv/agent-human-chat-environment` (linked into
