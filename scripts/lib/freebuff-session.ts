@@ -114,18 +114,13 @@ export function snapshotFreebuffSession(
 	};
 }
 
-/**
- * True when the agent's latest Freebuff transcript has a user message whose
- * first line is exactly `promptHeader` (for example `#90 / @freebuff-22`).
- * The transcript only records a user message once Freebuff accepted the
- * prompt into a turn, so this is delivery evidence and not just a herdr
- * command exit code.
- */
-export function hasFreebuffPrompt(agentName: string, promptHeader: string): boolean {
-	const sessionDir = findFreebuffChatDir(agentName, null);
-	if (!sessionDir) return false;
-	const messages = readSessionMessages(sessionDir);
-	if (!messages) return false;
+export type FreebuffPromptBaseline = {
+	sessionDir: string | null;
+	matchCount: number;
+};
+
+function promptMatchCount(messages: JsonRecord[], promptHeader: string): number {
+	let count = 0;
 	for (const message of messages) {
 		if (message.variant !== 'user') continue;
 		const texts: string[] = [];
@@ -139,10 +134,62 @@ export function hasFreebuffPrompt(agentName: string, promptHeader: string): bool
 		}
 		for (const text of texts) {
 			const lines = text.split(/\r?\n/);
-			if (lines.some((line) => line.trim() === promptHeader)) return true;
+			if (lines.some((line) => line.trim() === promptHeader)) count += 1;
 		}
 	}
-	return false;
+	return count;
+}
+
+/**
+ * Capture the transcript state at acceptance time: the latest session
+ * directory and how many matching prompt headers it already contains. Room
+ * clear resets message ids, so an old transcript can contain the same
+ * `#<id> / @<user>` header as the new prompt. Confirmation must require a new
+ * occurrence over this baseline, not any occurrence in the latest transcript.
+ */
+export function snapshotFreebuffPrompt(
+	agentName: string,
+	promptHeader: string
+): FreebuffPromptBaseline {
+	const sessionDir = findFreebuffChatDir(agentName, null);
+	if (!sessionDir) return { sessionDir: null, matchCount: 0 };
+	const messages = readSessionMessages(sessionDir) ?? [];
+	return { sessionDir, matchCount: promptMatchCount(messages, promptHeader) };
+}
+
+/**
+ * True when the agent's latest Freebuff transcript has a user message whose
+ * first line is exactly `promptHeader` (for example `#90 / @freebuff-22`).
+ * The transcript only records a user message once Freebuff accepted the
+ * prompt into a turn, so this is delivery evidence and not just a herdr
+ * command exit code.
+ */
+export function hasFreebuffPrompt(agentName: string, promptHeader: string): boolean {
+	const sessionDir = findFreebuffChatDir(agentName, null);
+	if (!sessionDir) return false;
+	const messages = readSessionMessages(sessionDir);
+	if (!messages) return false;
+	return promptMatchCount(messages, promptHeader) > 0;
+}
+
+/**
+ * True when a new occurrence of `promptHeader` appeared after the baseline was
+ * captured: either the same session directory has more matches than before,
+ * or a newly created session directory contains the header. A header that
+ * already existed in the baseline session directory does not confirm delivery.
+ */
+export function hasNewFreebuffPrompt(
+	agentName: string,
+	promptHeader: string,
+	baseline: FreebuffPromptBaseline
+): boolean {
+	const sessionDir = findFreebuffChatDir(agentName, null);
+	if (!sessionDir) return false;
+	const messages = readSessionMessages(sessionDir);
+	if (!messages) return false;
+	const matches = promptMatchCount(messages, promptHeader);
+	if (sessionDir !== baseline.sessionDir) return matches > 0;
+	return matches > baseline.matchCount;
 }
 
 function isNoReplyOnlyText(text: string): boolean {

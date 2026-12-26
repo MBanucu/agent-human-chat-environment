@@ -40,10 +40,13 @@ import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discove
 import {
 	findFreebuffChatDir,
 	hasFreebuffPrompt,
+	hasNewFreebuffPrompt,
 	NO_REPLY_MARKER,
 	readFreebuffIntermediateMessages,
 	readFreebuffTurnResult,
+	snapshotFreebuffPrompt,
 	snapshotFreebuffSession,
+	type FreebuffPromptBaseline,
 	type FreebuffSessionBaseline
 } from './lib/freebuff-session.ts';
 
@@ -119,7 +122,7 @@ type HerdrStateSnapshot = {
 };
 
 type DeliveryProbe =
-	| { mode: 'transcript' }
+	| { mode: 'transcript'; sessionDir: string | null; matchCount: number }
 	| { mode: 'herdr'; before: HerdrStateSnapshot | null };
 
 type OutboxEntry = {
@@ -220,7 +223,12 @@ function loadOutboxEntry(raw: unknown): OutboxEntry | null {
 	if (typeof entry.lastError === 'string') loaded.lastError = entry.lastError;
 	const probe = entry.probe;
 	if (probe && typeof probe === 'object') {
-		const candidate = probe as { mode?: unknown; before?: unknown };
+		const candidate = probe as {
+			mode?: unknown;
+			before?: unknown;
+			sessionDir?: unknown;
+			matchCount?: unknown;
+		};
 		const before = candidate.before;
 		const validBefore =
 			before && typeof before === 'object' &&
@@ -234,8 +242,17 @@ function loadOutboxEntry(raw: unknown): OutboxEntry | null {
 					turnSeq: Number((before as Record<string, unknown>).turnSeq ?? 0)
 				} as HerdrStateSnapshot)
 				: null;
-		if (candidate.mode === 'transcript') loaded.probe = { mode: 'transcript' };
-		else if (candidate.mode === 'herdr') loaded.probe = { mode: 'herdr', before: validBefore };
+		if (candidate.mode === 'transcript') {
+			const matchCount = candidate.matchCount;
+			loaded.probe = {
+				mode: 'transcript',
+				sessionDir: typeof candidate.sessionDir === 'string' ? candidate.sessionDir : null,
+				matchCount:
+					typeof matchCount === 'number' && Number.isFinite(matchCount) && matchCount >= 0
+						? Math.floor(matchCount)
+						: 0
+			};
+		} else if (candidate.mode === 'herdr') loaded.probe = { mode: 'herdr', before: validBefore };
 	}
 	return loaded;
 }
@@ -244,7 +261,12 @@ function loadState(): void {
 	try {
 		const raw: unknown = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
 		if (!raw || typeof raw !== 'object') return;
-		const state = raw as { cursors?: unknown; cleared?: unknown; outbox?: unknown };
+		const state = raw as {
+			cursors?: unknown;
+			cleared?: unknown;
+			outbox?: unknown;
+			autoPost?: unknown;
+		};
 		if (state.cursors && typeof state.cursors === 'object') {
 			for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
 				if (Number.isInteger(cursor)) cursors.set(roomId, cursor as number);
@@ -268,9 +290,40 @@ function loadState(): void {
 				if (pending.size > 0) outbox.set(agentName, pending);
 			}
 		}
+		loadAutoPostBaselines(state.autoPost);
 	} catch {
 		// first run
 	}
+}
+
+function loadAutoPostBaselines(raw: unknown): void {
+	if (!raw || typeof raw !== 'object') return;
+	for (const [agentName, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (!value || typeof value !== 'object') continue;
+		const record = value as Record<string, unknown>;
+		const ids = (list: unknown): Set<string> =>
+			new Set(
+				Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []
+			);
+		autoPostBaselines.set(agentName, {
+			sessionDir: typeof record.sessionDir === 'string' ? record.sessionDir : null,
+			aiMessageIds: ids(record.aiMessageIds),
+			postedTextBlocks: ids(record.postedTextBlocks)
+		});
+	}
+}
+
+function serializeAutoPostBaselines(): Record<string, unknown> {
+	return Object.fromEntries(
+		[...autoPostBaselines.entries()].map(([agentName, baseline]) => [
+			agentName,
+			{
+				sessionDir: baseline.sessionDir,
+				aiMessageIds: [...baseline.aiMessageIds],
+				postedTextBlocks: [...baseline.postedTextBlocks]
+			}
+		])
+	);
 }
 
 function saveState(): void {
@@ -287,6 +340,7 @@ function saveState(): void {
 						Object.fromEntries([...pending.entries()].map(([messageId, entry]) => [String(messageId), entry]))
 					])
 				),
+				autoPost: serializeAutoPostBaselines(),
 				updatedAt: new Date().toISOString()
 			},
 			null,
@@ -504,6 +558,7 @@ function autoPostBaselineFor(name: string): FreebuffSessionBaseline {
 	if (existing) return existing;
 	const fresh = snapshotFreebuffSession(name, null);
 	autoPostBaselines.set(name, fresh);
+	saveState();
 	return fresh;
 }
 
@@ -526,6 +581,9 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 				);
 			} catch (error: unknown) {
 				log(`auto-post error for ${name} in #${job.roomSlug}: ${errorMessage(error)}`);
+			} finally {
+				// Persist processed message ids so a restart does not repost them.
+				saveState();
 			}
 		});
 	autoPostChains.set(name, next);
@@ -599,9 +657,10 @@ async function readHerdrAgentSnapshot(name: string): Promise<HerdrStateSnapshot 
 	return parseHerdrAgentSnapshot(result.stdout, name);
 }
 
-async function captureDeliveryProbe(name: string): Promise<DeliveryProbe> {
+async function captureDeliveryProbe(name: string, promptHeader: string): Promise<DeliveryProbe> {
 	if (findFreebuffChatDir(name, null) || name.startsWith('freebuff')) {
-		return { mode: 'transcript' };
+		const baseline: FreebuffPromptBaseline = snapshotFreebuffPrompt(name, promptHeader);
+		return { mode: 'transcript', sessionDir: baseline.sessionDir, matchCount: baseline.matchCount };
 	}
 	return { mode: 'herdr', before: await readHerdrAgentSnapshot(name) };
 }
@@ -611,22 +670,25 @@ function herdrStateShowsTurn(before: HerdrStateSnapshot | null, after: HerdrStat
 		return (
 			after.status === 'working' ||
 			after.status === 'blocked' ||
-			after.stateSeq > 0 ||
 			after.turnSeq > 0
 		);
 	}
 	if (after.turnSeq > before.turnSeq) return true;
-	if (after.stateSeq > before.stateSeq) return true;
-	if (after.revision > before.revision) return true;
-	return (
-		after.status !== before.status &&
-		(after.status === 'working' || after.status === 'blocked')
-	);
+	// Ignore unrelated state churn (a revision or stateSeq bump with no
+	// transition out of idle). Only a new turn or an idle -> active
+	// transition counts as evidence that the new prompt started.
+	const beforeIdle = before.status === 'idle' || before.status === '';
+	const afterActive = after.status === 'working' || after.status === 'blocked';
+	return beforeIdle && afterActive;
 }
 
 async function isEntryConfirmed(name: string, entry: OutboxEntry): Promise<boolean> {
-	if (!entry.probe || entry.probe.mode === 'transcript') {
-		return hasFreebuffPrompt(name, promptHeaderFor(entry.message));
+	if (!entry.probe) return hasFreebuffPrompt(name, promptHeaderFor(entry.message));
+	if (entry.probe.mode === 'transcript') {
+		return hasNewFreebuffPrompt(name, promptHeaderFor(entry.message), {
+			sessionDir: entry.probe.sessionDir,
+			matchCount: entry.probe.matchCount
+		});
 	}
 	const after = await readHerdrAgentSnapshot(name);
 	return after !== null && herdrStateShowsTurn(entry.probe.before, after);
@@ -664,6 +726,14 @@ async function pumpAgent(name: string): Promise<void> {
 				continue;
 			}
 			if (now - entry.acceptedAt < CONFIRM_TIMEOUT_MS) continue;
+			// A prompt can wait in the agent queue behind a long turn. Resending
+			// then would duplicate it once the queue drains, so only retry when
+			// herdr reports the agent idle or blocked with no delivery evidence.
+			const agentState = await readHerdrAgentSnapshot(name);
+			const canRetry =
+				agentState !== null &&
+				(agentState.status === 'idle' || agentState.status === 'blocked');
+			if (!canRetry) continue;
 			entry.acceptedAt = undefined;
 			entry.nextAttemptAt = now + retryDelayMs(Math.max(1, entry.attempts));
 			entry.lastError = 'delivery not confirmed';
@@ -676,7 +746,7 @@ async function pumpAgent(name: string): Promise<void> {
 		if (now < entry.nextAttemptAt) continue;
 		const prompt = buildPromptForMessage(entry.message);
 		if (AUTO_POST_ENABLED) autoPostBaselineFor(name);
-		entry.probe = await captureDeliveryProbe(name);
+		entry.probe = await captureDeliveryProbe(name, promptHeaderFor(entry.message));
 		log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.messageId}`);
 		const result = await run(HERDR_BIN, ['agent', 'prompt', name, prompt], PROMPT_SUBMIT_TIMEOUT_MS);
 		if (result.ok) {

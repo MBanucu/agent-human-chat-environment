@@ -56,6 +56,8 @@ const workspaceDir = join(root, 'workspace', agentName);
 const projectsDir = join(root, 'projects');
 const sessionDir = join(projectsDir, agentName, 'chats', 'session-1');
 const sessionMessagesFile = join(sessionDir, 'chat-messages.json');
+const session2Dir = join(projectsDir, agentName, 'chats', 'session-2');
+const session2MessagesFile = join(session2Dir, 'chat-messages.json');
 
 mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
 mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
@@ -101,6 +103,7 @@ const room = {
 	cleared_at: null as string | null,
 	archived_at: null as string | null
 };
+const postedMessages: StubMessage[] = [];
 const messages: StubMessage[] = [];
 let nextMessageId = 1;
 
@@ -133,7 +136,15 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
 	response.end(JSON.stringify(body));
 }
 
-function handleRequest(request: IncomingMessage, response: ServerResponse): void {
+function readBody(request: IncomingMessage): Promise<string> {
+	return new Promise((resolve) => {
+		const chunks: Buffer[] = [];
+		request.on('data', (chunk: Buffer) => chunks.push(chunk));
+		request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+	});
+}
+
+async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
 	const auth = request.headers.authorization ?? '';
 	const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
 	if (token !== agentToken) {
@@ -149,6 +160,29 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 	if (path === `/api/rooms/${room.id}/messages` && request.method === 'GET') {
 		const after = Number(url.searchParams.get('after') ?? '0');
 		sendJson(response, 200, { messages: messages.filter((message) => message.id > after) });
+		return;
+	}
+	if (path === `/api/rooms/${room.id}/lock` && request.method === 'POST') {
+		const parsed = JSON.parse((await readBody(request)) || '{}') as { body?: unknown };
+		const posted: StubMessage = {
+			id: nextMessageId,
+			room_id: room.id,
+			body: typeof parsed.body === 'string' ? parsed.body : '',
+			created_at: new Date().toISOString(),
+			author: { id: 'agent-1', username: agentName, display_name: 'Freebuff 1', kind: 'agent' }
+		};
+		nextMessageId += 1;
+		postedMessages.push(posted);
+		messages.push(posted);
+		sendJson(response, 200, {
+			acquired: true,
+			posted: true,
+			duplicate: false,
+			message: posted,
+			lock: null,
+			unread: [],
+			ttl_seconds: 30
+		});
 		return;
 	}
 	sendJson(response, 404, { error: 'not_found' });
@@ -173,6 +207,10 @@ const bridgeEnv: NodeJS.ProcessEnv = {
 	CHAT_BRIDGE_RETRY_BASE_MS: '100',
 	CHAT_BRIDGE_RETRY_MAX_MS: '400',
 	FREEBUFF_PROJECTS_DIR: projectsDir,
+	AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT: join(root, 'workspace'),
+	AGENT_HUMAN_CHAT_ENVIRONMENT_ARCHIVE_ROOT: join(root, 'archive'),
+	AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR: join(scriptDir, '..', 'templates', 'agent-workspace'),
+	AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR: '/tmp/test-chat-repo',
 	HERDR_BIN: herdrBin,
 	AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_LOG: herdrLog,
 	AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_CONTROL: herdrControl,
@@ -196,24 +234,37 @@ function promptBlocksFor(messageId: number): string[] {
 }
 
 function promptTextFor(messageId: number): string | null {
-	const block = promptBlocksFor(messageId)[0];
+	const block = promptBlocksFor(messageId).at(-1);
 	if (!block) return null;
 	const prefix = `agent prompt ${agentName} `;
 	return block.startsWith(prefix) ? block.slice(prefix.length) : block;
 }
 
+const activeSession: { file: string; messages: unknown[] } = {
+	file: sessionMessagesFile,
+	messages: chatMessages
+};
+
 let userEchoCount = 0;
 function echoPromptToTranscript(messageId: number): boolean {
 	const text = promptTextFor(messageId);
 	if (!text) return false;
-	chatMessages.push({
+	activeSession.messages.push({
 		id: `user-${Date.now()}-${userEchoCount}`,
 		variant: 'user',
 		content: text
 	});
 	userEchoCount += 1;
-	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+	writeFileSync(activeSession.file, JSON.stringify(activeSession.messages));
 	return true;
+}
+
+function setHerdrAgentStatus(status: string): void {
+	const parsed = JSON.parse(readFileSync(herdrState, 'utf8')) as {
+		agents: Array<{ status?: string }>;
+	};
+	if (parsed.agents[0]) parsed.agents[0].status = status;
+	writeFileSync(herdrState, JSON.stringify(parsed), { mode: 0o600 });
 }
 
 function writeControl(control: Record<string, unknown>): void {
@@ -222,7 +273,19 @@ function writeControl(control: Record<string, unknown>): void {
 
 type StateShape = {
 	cursors?: Record<string, number>;
-	outbox?: Record<string, Record<string, { attempts?: number; acceptedAt?: number; lastError?: string }>>;
+	outbox?: Record<
+		string,
+		Record<
+			string,
+			{
+				attempts?: number;
+				acceptedAt?: number;
+				lastError?: string;
+				probe?: { mode?: string; sessionDir?: string | null; matchCount?: number };
+			}
+		>
+	>;
+	autoPost?: Record<string, { sessionDir?: string | null; aiMessageIds?: string[] }>;
 };
 function readState(): StateShape | null {
 	try {
@@ -442,6 +505,156 @@ try {
 	check(
 		'restarted bridge confirms the persisted prompt after transcript evidence',
 		persistedConfirmed
+	);
+
+	// 5. A stale transcript header from before a room clear must not confirm a
+	// new message with the same id; only a new occurrence or a new session does.
+	room.cleared_at = new Date().toISOString();
+	messages.length = 0;
+	nextMessageId = 1;
+	const cleared = addMessage('Outbox cleared reuse');
+	const clearedBaselinePrompts = promptBlocksFor(cleared.id).length;
+	const clearedPrompted = await waitFor(
+		() => promptBlocksFor(cleared.id).length > clearedBaselinePrompts,
+		5000,
+		'cleared message prompt'
+	);
+	const clearedAccepted = await waitFor(
+		() =>
+			outboxEntry(cleared.id) !== undefined &&
+			typeof outboxEntry(cleared.id)?.acceptedAt === 'number',
+		5000,
+		'cleared message accepted'
+	);
+	const clearedProbe = outboxEntry(cleared.id)?.probe;
+	check(
+		'cleared-room prompt records a transcript baseline in the persisted probe',
+		clearedPrompted &&
+			clearedAccepted &&
+			clearedProbe?.mode === 'transcript' &&
+			clearedProbe.sessionDir === sessionDir &&
+			clearedProbe.matchCount === 1,
+		JSON.stringify(clearedProbe)
+	);
+	await sleep(1400);
+	check(
+		'a stale #1 header in the old transcript does not confirm the reused id',
+		outboxEntry(cleared.id) !== undefined && !existsSync(session2MessagesFile),
+		JSON.stringify(outboxEntry(cleared.id)?.probe)
+	);
+	mkdirSync(session2Dir, { recursive: true, mode: 0o700 });
+	writeFileSync(session2MessagesFile, JSON.stringify([]));
+	activeSession.file = session2MessagesFile;
+	activeSession.messages = [];
+	const clearedEchoed = echoPromptToTranscript(cleared.id);
+	const clearedConfirmed = await waitFor(
+		() => clearedEchoed && outboxEntry(cleared.id) === undefined,
+		5000,
+		'cleared message confirmed in new session'
+	);
+	check(
+		'a new session transcript with the prompt header confirms the reused id',
+		clearedConfirmed
+	);
+
+	// 6. A queued prompt behind a long turn must not be resent after the
+	// confirm timeout while herdr still reports the agent working.
+	setHerdrAgentStatus('working');
+	const busyBaselinePrompts = promptBlocksFor(2).length;
+	const busy = addMessage('Outbox busy agent');
+	const busyPrompted = await waitFor(
+		() => promptBlocksFor(busy.id).length > busyBaselinePrompts,
+		5000,
+		'busy agent prompt'
+	);
+	const busyAccepted = await waitFor(
+		() =>
+			outboxEntry(busy.id) !== undefined &&
+			typeof outboxEntry(busy.id)?.acceptedAt === 'number',
+		5000,
+		'busy agent accepted'
+	);
+	await sleep(1600);
+	check(
+		'a working agent is not sent the prompt twice past the confirm timeout',
+		busyPrompted &&
+			busyAccepted &&
+			promptBlocksFor(busy.id).length === busyBaselinePrompts + 1 &&
+			outboxEntry(busy.id) !== undefined &&
+			typeof outboxEntry(busy.id)?.acceptedAt === 'number',
+		`prompts=${promptBlocksFor(busy.id).length - busyBaselinePrompts} entry=${JSON.stringify(outboxEntry(busy.id)?.acceptedAt)}`
+	);
+	echoPromptToTranscript(busy.id);
+	const busyConfirmed = await waitFor(
+		() => outboxEntry(busy.id) === undefined,
+		5000,
+		'busy agent prompt confirmed'
+	);
+	setHerdrAgentStatus('idle');
+	check('queued prompt is confirmed once the transcript has the header', busyConfirmed);
+
+	// 7. Accepted entry confirmed after a restart must still auto-post the reply.
+	await stopBridge();
+	bridgeEnv.CHAT_BRIDGE_AUTO_POST = '1';
+	await startBridge();
+	const autoBaselinePrompts = promptBlocksFor(3).length;
+	const autoPosted = addMessage('Outbox auto post restart');
+	const autoPrompted = await waitFor(
+		() => promptBlocksFor(autoPosted.id).length > autoBaselinePrompts,
+		5000,
+		'auto-post restart prompt'
+	);
+	const autoAccepted = await waitFor(
+		() =>
+			outboxEntry(autoPosted.id) !== undefined &&
+			typeof outboxEntry(autoPosted.id)?.acceptedAt === 'number' &&
+			readState()?.autoPost?.[agentName]?.aiMessageIds !== undefined,
+		5000,
+		'auto-post restart accepted'
+	);
+	const savedBaseline = readState()?.autoPost?.[agentName];
+	check(
+		'auto-post baseline is persisted with the accepted outbox entry',
+		autoPrompted &&
+			autoAccepted &&
+			savedBaseline?.sessionDir === session2Dir &&
+			Array.isArray(savedBaseline?.aiMessageIds),
+		JSON.stringify(savedBaseline)
+	);
+	await stopBridge();
+	echoPromptToTranscript(autoPosted.id);
+	const replyId = `ai-restart-${Date.now()}`;
+	activeSession.messages.push({
+		id: replyId,
+		variant: 'ai',
+		content: '',
+		isComplete: true,
+		blocks: [{ type: 'text', textType: 'text', content: 'Auto-posted after restart reply' }]
+	});
+	writeFileSync(activeSession.file, JSON.stringify(activeSession.messages));
+	await startBridge();
+	const replyPosted = await waitFor(
+		() =>
+			postedMessages.some(
+				(message) => message.body === 'Auto-posted after restart reply'
+			) && outboxEntry(autoPosted.id) === undefined,
+		5000,
+		'restarted auto-post reply'
+	);
+	const replyBaselineSaved = await waitFor(
+		() => readState()?.autoPost?.[agentName]?.aiMessageIds?.includes(replyId) === true,
+		3000,
+		'processed reply persisted in auto-post baseline'
+	);
+	check(
+		'accepted entry confirmed after restart auto-posts the reply',
+		replyPosted,
+		`posted=${JSON.stringify(postedMessages.map((message) => message.body))}`
+	);
+	check(
+		'auto-post baseline persists the processed reply id after posting',
+		replyBaselineSaved,
+		JSON.stringify(readState()?.autoPost?.[agentName])
 	);
 
 	const output = `${stdout}\n${stderr}`;
