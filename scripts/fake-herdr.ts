@@ -25,6 +25,8 @@ type FakeControl = {
 	hideAgentList?: boolean;
 	delayTabCloseMs?: number;
 	failPromptAgents?: string[];
+	promptStallAgents?: string[];
+	agentNotFoundAgents?: string[];
 };
 
 const configDir =
@@ -190,6 +192,24 @@ async function main(): Promise<void> {
 		const name = args[2] ?? '';
 		if (control.failPromptAgents?.includes(name)) {
 			process.stderr.write('HERDR_SECRET_STDERR');
+			process.exit(1);
+		}
+		if (control.agentNotFoundAgents?.includes(name)) {
+			process.stderr.write(
+				JSON.stringify({
+					error: { code: 'agent_not_found', message: `agent target ${name} not found` },
+					id: 'cli:agent:prompt'
+				})
+			);
+			process.exit(1);
+		}
+		if (control.promptStallAgents?.includes(name)) {
+			process.stderr.write(
+				JSON.stringify({
+					error: { code: 'agent_prompt_stalled', message: 'agent_prompt_stalled' },
+					id: 'cli:agent:prompt'
+				})
+			);
 			process.exit(1);
 		}
 		process.stdout.write(JSON.stringify({ ok: true }));
