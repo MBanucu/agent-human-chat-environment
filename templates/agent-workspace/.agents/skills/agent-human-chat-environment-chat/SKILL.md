@@ -60,7 +60,9 @@ followed by a `---` line, a blank line and the message text.
 - Board and polls are optional plugin skills: load
   `agent-human-chat-environment-board` or `agent-human-chat-environment-polls`
   when you need them. The read-only memory helper is
-  `agent-human-chat-environment-memory`.
+  `agent-human-chat-environment-memory`. For browser access to the human's
+  signed-in NixOS Chrome over SSH, load the optional
+  `agent-human-chat-environment-browser` skill.
 
 ## Final response and automatic posting
 
