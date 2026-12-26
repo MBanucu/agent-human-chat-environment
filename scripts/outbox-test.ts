@@ -271,20 +271,22 @@ function writeControl(control: Record<string, unknown>): void {
 	writeFileSync(herdrControl, JSON.stringify(control), { mode: 0o600 });
 }
 
+type OutboxProbe = {
+	mode?: string;
+	sessionDir?: string | null;
+	matchCount?: number;
+};
+
+type OutboxEntryShape = {
+	attempts?: number;
+	acceptedAt?: number;
+	lastError?: string;
+	probe?: OutboxProbe;
+};
+
 type StateShape = {
 	cursors?: Record<string, number>;
-	outbox?: Record<
-		string,
-		Record<
-			string,
-			{
-				attempts?: number;
-				acceptedAt?: number;
-				lastError?: string;
-				probe?: { mode?: string; sessionDir?: string | null; matchCount?: number };
-			}
-		>
-	>;
+	outbox?: Record<string, Record<string, OutboxEntryShape>>;
 	autoPost?: Record<string, { sessionDir?: string | null; aiMessageIds?: string[] }>;
 };
 function readState(): StateShape | null {
@@ -295,7 +297,7 @@ function readState(): StateShape | null {
 	}
 }
 
-function outboxEntry(messageId: number): Record<string, unknown> | undefined {
+function outboxEntry(messageId: number): OutboxEntryShape | undefined {
 	return readState()?.outbox?.[agentName]?.[String(messageId)];
 }
 
@@ -526,7 +528,7 @@ try {
 		5000,
 		'cleared message accepted'
 	);
-	const clearedProbe = outboxEntry(cleared.id)?.probe;
+			const clearedProbe: OutboxProbe | undefined = outboxEntry(cleared.id)?.probe;
 	check(
 		'cleared-room prompt records a transcript baseline in the persisted probe',
 		clearedPrompted &&
@@ -559,45 +561,50 @@ try {
 
 	// 6. A queued prompt behind a long turn must not be resent after the
 	// confirm timeout while herdr still reports the agent working.
-	setHerdrAgentStatus('working');
-	const busyBaselinePrompts = promptBlocksFor(2).length;
-	const busy = addMessage('Outbox busy agent');
-	const busyPrompted = await waitFor(
-		() => promptBlocksFor(busy.id).length > busyBaselinePrompts,
-		5000,
-		'busy agent prompt'
-	);
-	const busyAccepted = await waitFor(
-		() =>
-			outboxEntry(busy.id) !== undefined &&
-			typeof outboxEntry(busy.id)?.acceptedAt === 'number',
-		5000,
-		'busy agent accepted'
-	);
-	await sleep(1600);
-	check(
-		'a working agent is not sent the prompt twice past the confirm timeout',
-		busyPrompted &&
-			busyAccepted &&
-			promptBlocksFor(busy.id).length === busyBaselinePrompts + 1 &&
-			outboxEntry(busy.id) !== undefined &&
-			typeof outboxEntry(busy.id)?.acceptedAt === 'number',
-		`prompts=${promptBlocksFor(busy.id).length - busyBaselinePrompts} entry=${JSON.stringify(outboxEntry(busy.id)?.acceptedAt)}`
-	);
-	echoPromptToTranscript(busy.id);
-	const busyConfirmed = await waitFor(
-		() => outboxEntry(busy.id) === undefined,
-		5000,
-		'busy agent prompt confirmed'
-	);
-	setHerdrAgentStatus('idle');
-	check('queued prompt is confirmed once the transcript has the header', busyConfirmed);
+	for (const status of ['working', 'blocked']) {
+		setHerdrAgentStatus(status);
+		const busyBaselinePrompts = promptBlocksFor(nextMessageId).length;
+		const busy = addMessage(`Outbox ${status} agent`);
+		const busyPrompted = await waitFor(
+			() => promptBlocksFor(busy.id).length > busyBaselinePrompts,
+			5000,
+			`${status} agent prompt`
+		);
+		const busyAccepted = await waitFor(
+			() =>
+				outboxEntry(busy.id) !== undefined &&
+				typeof outboxEntry(busy.id)?.acceptedAt === 'number',
+			5000,
+			`${status} agent accepted`
+		);
+		await sleep(1600);
+		check(
+			`a ${status} agent is not sent the prompt twice past the confirm timeout`,
+			busyPrompted &&
+				busyAccepted &&
+				promptBlocksFor(busy.id).length === busyBaselinePrompts + 1 &&
+				outboxEntry(busy.id) !== undefined &&
+				typeof outboxEntry(busy.id)?.acceptedAt === 'number',
+			`prompts=${promptBlocksFor(busy.id).length - busyBaselinePrompts} entry=${JSON.stringify(outboxEntry(busy.id)?.acceptedAt)}`
+		);
+		echoPromptToTranscript(busy.id);
+		const busyConfirmed = await waitFor(
+			() => outboxEntry(busy.id) === undefined,
+			5000,
+			`${status} agent prompt confirmed`
+		);
+		setHerdrAgentStatus('idle');
+		check(
+			`queued prompt behind a ${status} agent is confirmed once the transcript has the header`,
+			busyConfirmed
+		);
+	}
 
 	// 7. Accepted entry confirmed after a restart must still auto-post the reply.
 	await stopBridge();
 	bridgeEnv.CHAT_BRIDGE_AUTO_POST = '1';
 	await startBridge();
-	const autoBaselinePrompts = promptBlocksFor(3).length;
+	const autoBaselinePrompts = promptBlocksFor(nextMessageId).length;
 	const autoPosted = addMessage('Outbox auto post restart');
 	const autoPrompted = await waitFor(
 		() => promptBlocksFor(autoPosted.id).length > autoBaselinePrompts,

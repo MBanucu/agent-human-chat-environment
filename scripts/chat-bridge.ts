@@ -726,13 +726,12 @@ async function pumpAgent(name: string): Promise<void> {
 				continue;
 			}
 			if (now - entry.acceptedAt < CONFIRM_TIMEOUT_MS) continue;
-			// A prompt can wait in the agent queue behind a long turn. Resending
-			// then would duplicate it once the queue drains, so only retry when
-			// herdr reports the agent idle or blocked with no delivery evidence.
+			// A prompt can wait in the agent queue behind a long turn or a
+			// blocked interaction. Resending then would duplicate it once the
+			// queue drains, so retry only when herdr reports the agent idle
+			// with no delivery evidence. A missing snapshot keeps it pending.
 			const agentState = await readHerdrAgentSnapshot(name);
-			const canRetry =
-				agentState !== null &&
-				(agentState.status === 'idle' || agentState.status === 'blocked');
+			const canRetry = agentState !== null && agentState.status === 'idle';
 			if (!canRetry) continue;
 			entry.acceptedAt = undefined;
 			entry.nextAttemptAt = now + retryDelayMs(Math.max(1, entry.attempts));
