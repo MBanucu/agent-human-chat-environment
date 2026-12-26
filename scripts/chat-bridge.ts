@@ -38,6 +38,8 @@ import {
 } from './lib/common.ts';
 import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discovery.ts';
 import {
+	findFreebuffChatDir,
+	hasFreebuffPrompt,
 	NO_REPLY_MARKER,
 	readFreebuffIntermediateMessages,
 	readFreebuffTurnResult,
@@ -73,7 +75,11 @@ const AUTO_POST_EMPTY_GRACE_MS = Number(
 	process.env.CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS ?? 3000
 );
 const SESSION_POLL_MS = Number(process.env.CHAT_BRIDGE_SESSION_POLL_MS ?? 1000);
+const RETRY_BASE_MS = Number(process.env.CHAT_BRIDGE_RETRY_BASE_MS ?? 2000);
+const RETRY_MAX_MS = Number(process.env.CHAT_BRIDGE_RETRY_MAX_MS ?? 60000);
+const CONFIRM_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_CONFIRM_TIMEOUT_MS ?? 300000);
 const MAX_CHAT_MESSAGE_LENGTH = 8000;
+const BRIDGE_PROMPT_FOOTER = `[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. Use ${NO_REPLY_MARKER} only for a turn where nothing should be posted: then the whole final answer must be exactly ${NO_REPLY_MARKER} and the turn must contain no other text. Never add ${NO_REPLY_MARKER} after a real answer. Team rule: everyone may research, plan and review in chat; for repo changes prefer a GitHub branch and pull request in one dedicated workspace per task inside your own working directory; code used on the system but not on GitHub needs a chat proposal for integrating it into GitHub; start a system action task only after the chat has clearly named you as its single owner.`;
 
 type RoutedMessage = Message & {
 	roomSlug: string;
@@ -104,7 +110,34 @@ type AutoPostJob = {
 	afterMessageId: number;
 };
 
-const dispatchChains = new Map<string, Promise<void>>();
+type HerdrStateSnapshot = {
+	kind: string;
+	status: string;
+	stateSeq: number;
+	revision: number;
+	turnSeq: number;
+};
+
+type DeliveryProbe =
+	| { mode: 'transcript' }
+	| { mode: 'herdr'; before: HerdrStateSnapshot | null };
+
+type OutboxEntry = {
+	messageId: number;
+	roomId: string;
+	roomSlug: string;
+	roomName: string;
+	roomClearedAt: string | null;
+	message: Message;
+	attempts: number;
+	nextAttemptAt: number;
+	acceptedAt?: number;
+	lastError?: string;
+	probe?: DeliveryProbe;
+};
+
+const outbox = new Map<string, Map<number, OutboxEntry>>();
+const pumpChains = new Map<string, Promise<void>>();
 const autoPostChains = new Map<string, Promise<void>>();
 const autoPostBaselines = new Map<string, FreebuffSessionBaseline>();
 const cursors = new Map<string, number>();
@@ -158,11 +191,60 @@ async function api<T>(path: string, options: BridgeApiOptions = {}): Promise<T> 
 	}
 }
 
+function loadOutboxEntry(raw: unknown): OutboxEntry | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const entry = raw as Record<string, unknown>;
+	if (typeof entry.messageId !== 'number' || !Number.isInteger(entry.messageId)) return null;
+	const message = entry.message;
+	if (!message || typeof message !== 'object') return null;
+	const record = message as Record<string, unknown>;
+	if (typeof record.id !== 'number' || typeof record.body !== 'string') return null;
+	const author = record.author;
+	if (!author || typeof author !== 'object') return null;
+	const authorName = (author as Record<string, unknown>).username;
+	if (typeof authorName !== 'string') return null;
+	if (typeof entry.roomId !== 'string' || typeof entry.roomSlug !== 'string') return null;
+	const loaded: OutboxEntry = {
+		messageId: entry.messageId,
+		roomId: entry.roomId,
+		roomSlug: entry.roomSlug,
+		roomName: typeof entry.roomName === 'string' ? entry.roomName : entry.roomSlug,
+		roomClearedAt: entry.roomClearedAt === null || typeof entry.roomClearedAt === 'string' ? entry.roomClearedAt : null,
+		message: message as Message,
+		attempts: typeof entry.attempts === 'number' && Number.isFinite(entry.attempts) && entry.attempts >= 0 ? Math.floor(entry.attempts) : 0,
+		nextAttemptAt: typeof entry.nextAttemptAt === 'number' && Number.isFinite(entry.nextAttemptAt) ? entry.nextAttemptAt : 0
+	};
+	if (typeof entry.acceptedAt === 'number' && Number.isFinite(entry.acceptedAt)) {
+		loaded.acceptedAt = entry.acceptedAt;
+	}
+	if (typeof entry.lastError === 'string') loaded.lastError = entry.lastError;
+	const probe = entry.probe;
+	if (probe && typeof probe === 'object') {
+		const candidate = probe as { mode?: unknown; before?: unknown };
+		const before = candidate.before;
+		const validBefore =
+			before && typeof before === 'object' &&
+			typeof (before as Record<string, unknown>).kind === 'string' &&
+			typeof (before as Record<string, unknown>).status === 'string'
+				? ({
+					kind: String((before as Record<string, unknown>).kind),
+					status: String((before as Record<string, unknown>).status),
+					stateSeq: Number((before as Record<string, unknown>).stateSeq ?? 0),
+					revision: Number((before as Record<string, unknown>).revision ?? 0),
+					turnSeq: Number((before as Record<string, unknown>).turnSeq ?? 0)
+				} as HerdrStateSnapshot)
+				: null;
+		if (candidate.mode === 'transcript') loaded.probe = { mode: 'transcript' };
+		else if (candidate.mode === 'herdr') loaded.probe = { mode: 'herdr', before: validBefore };
+	}
+	return loaded;
+}
+
 function loadState(): void {
 	try {
 		const raw: unknown = JSON.parse(readFileSync(STATE_FILE, 'utf8'));
 		if (!raw || typeof raw !== 'object') return;
-		const state = raw as { cursors?: unknown; cleared?: unknown };
+		const state = raw as { cursors?: unknown; cleared?: unknown; outbox?: unknown };
 		if (state.cursors && typeof state.cursors === 'object') {
 			for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
 				if (Number.isInteger(cursor)) cursors.set(roomId, cursor as number);
@@ -173,6 +255,17 @@ function loadState(): void {
 				if (clearedAt === null || typeof clearedAt === 'string') {
 					clearMarkers.set(roomId, clearedAt);
 				}
+			}
+		}
+		if (state.outbox && typeof state.outbox === 'object') {
+			for (const [agentName, entries] of Object.entries(state.outbox as Record<string, unknown>)) {
+				if (!entries || typeof entries !== 'object') continue;
+				const pending = new Map<number, OutboxEntry>();
+				for (const rawEntry of Object.values(entries as Record<string, unknown>)) {
+					const parsed = loadOutboxEntry(rawEntry);
+					if (parsed) pending.set(parsed.messageId, parsed);
+				}
+				if (pending.size > 0) outbox.set(agentName, pending);
 			}
 		}
 	} catch {
@@ -188,6 +281,12 @@ function saveState(): void {
 			{
 				cursors: Object.fromEntries(cursors),
 				cleared: Object.fromEntries(clearMarkers),
+				outbox: Object.fromEntries(
+					[...outbox.entries()].map(([agentName, pending]) => [
+						agentName,
+						Object.fromEntries([...pending.entries()].map(([messageId, entry]) => [String(messageId), entry]))
+					])
+				),
 				updatedAt: new Date().toISOString()
 			},
 			null,
@@ -229,7 +328,6 @@ function refreshAgents(): void {
 	agents = discovered;
 	for (const name of previous) {
 		if (!discovered.includes(name)) {
-			dispatchChains.delete(name);
 			autoPostChains.delete(name);
 			autoPostBaselines.delete(name);
 			log(`agent ${name} no longer active`);
@@ -433,61 +531,215 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 	autoPostChains.set(name, next);
 }
 
-async function deliverMessage(name: string, entry: RoutedMessage): Promise<void> {
-	if (!agents.includes(name)) {
-		log(`not delivering message ${entry.id} in #${entry.roomSlug} to ${name}: agent no longer active`);
-		return;
+function buildPromptForMessage(message: Message): string {
+	return `${formatAgentPrompt([message])}\n\n${BRIDGE_PROMPT_FOOTER}`;
+}
+
+function promptHeaderFor(message: Message): string {
+	return `#${message.id} / @${message.author.username}`;
+}
+
+function retryDelayMs(attempts: number): number {
+	return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
+}
+
+function enqueueMessageForAgent(name: string, entry: RoutedMessage): boolean {
+	let pending = outbox.get(name);
+	if (!pending) {
+		pending = new Map();
+		outbox.set(name, pending);
 	}
-	const prompt = `${formatAgentPrompt([entry])}\n\n[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. Use ${NO_REPLY_MARKER} only for a turn where nothing should be posted: then the whole final answer must be exactly ${NO_REPLY_MARKER} and the turn must contain no other text. Never add ${NO_REPLY_MARKER} after a real answer. Team rule: everyone may research, plan and review in chat; for repo changes prefer a GitHub branch and pull request in one dedicated workspace per task inside your own working directory; code used on the system but not on GitHub needs a chat proposal for integrating it into GitHub; start a system action task only after the chat has clearly named you as its single owner.`;
-	const baseline = AUTO_POST_ENABLED ? autoPostBaselineFor(name) : null;
-	log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.id} immediately`);
-	let accepted = false;
-	for (let attempt = 1; attempt <= 3; attempt += 1) {
-		const result = await run(HERDR_BIN, ['agent', 'prompt', name, prompt], PROMPT_SUBMIT_TIMEOUT_MS);
-		if (result.ok) {
-			log(`prompt accepted for ${name} with message id ${entry.id}`);
-			accepted = true;
-			break;
-		}
-		const output = `${result.stderr}\n${result.stdout}`;
-		if (output.includes('agent_prompt_stalled')) {
-			log(
-				`prompt accepted for ${name} with message id ${entry.id}; herdr reported agent_prompt_stalled (treated as delivered)`
-			);
-			accepted = true;
-			break;
-		}
-		log(
-			`prompt failed for ${name} with message id ${entry.id} (attempt ${attempt}/3): ${result.error ?? ''} ${result.stderr.slice(0, 300)}`
+	if (pending.has(entry.id)) return false;
+	const message: Message = {
+		id: entry.id,
+		room_id: entry.room_id,
+		body: entry.body,
+		created_at: entry.created_at,
+		author: entry.author
+	};
+	pending.set(entry.id, {
+		messageId: entry.id,
+		roomId: entry.room_id,
+		roomSlug: entry.roomSlug,
+		roomName: entry.roomName,
+		roomClearedAt: entry.roomClearedAt,
+		message,
+		attempts: 0,
+		nextAttemptAt: Date.now()
+	});
+	return true;
+}
+
+function parseHerdrAgentSnapshot(stdout: string, name: string): HerdrStateSnapshot | null {
+	try {
+		const parsed = JSON.parse(stdout) as { result?: { agents?: unknown } };
+		const agents = parsed.result?.agents;
+		if (!Array.isArray(agents)) return null;
+		const found = agents.find(
+			(item) => item && typeof item === 'object' && (item as { name?: unknown }).name === name
+		) as Record<string, unknown> | undefined;
+		if (!found) return null;
+		const turn =
+			found.turn && typeof found.turn === 'object' ? (found.turn as Record<string, unknown>) : {};
+		return {
+			kind: typeof found.agent === 'string' ? found.agent : '',
+			status: typeof found.agent_status === 'string' ? found.agent_status : '',
+			stateSeq: typeof found.state_change_seq === 'number' ? found.state_change_seq : 0,
+			revision: typeof found.revision === 'number' ? found.revision : 0,
+			turnSeq: typeof turn.last_seq === 'number' ? turn.last_seq : 0
+		};
+	} catch {
+		return null;
+	}
+}
+
+async function readHerdrAgentSnapshot(name: string): Promise<HerdrStateSnapshot | null> {
+	const result = await run(HERDR_BIN, ['agent', 'list'], PROMPT_SUBMIT_TIMEOUT_MS);
+	if (!result.ok) return null;
+	return parseHerdrAgentSnapshot(result.stdout, name);
+}
+
+async function captureDeliveryProbe(name: string): Promise<DeliveryProbe> {
+	if (findFreebuffChatDir(name, null) || name.startsWith('freebuff')) {
+		return { mode: 'transcript' };
+	}
+	return { mode: 'herdr', before: await readHerdrAgentSnapshot(name) };
+}
+
+function herdrStateShowsTurn(before: HerdrStateSnapshot | null, after: HerdrStateSnapshot): boolean {
+	if (!before) {
+		return (
+			after.status === 'working' ||
+			after.status === 'blocked' ||
+			after.stateSeq > 0 ||
+			after.turnSeq > 0
 		);
-		if (attempt < 3) await sleep(attempt * 1000);
 	}
-	if (!accepted) {
-		log(`dropped message ${entry.id} in #${entry.roomSlug} for ${name}: prompt failed after 3 attempts`);
-		return;
+	if (after.turnSeq > before.turnSeq) return true;
+	if (after.stateSeq > before.stateSeq) return true;
+	if (after.revision > before.revision) return true;
+	return (
+		after.status !== before.status &&
+		(after.status === 'working' || after.status === 'blocked')
+	);
+}
+
+async function isEntryConfirmed(name: string, entry: OutboxEntry): Promise<boolean> {
+	if (!entry.probe || entry.probe.mode === 'transcript') {
+		return hasFreebuffPrompt(name, promptHeaderFor(entry.message));
 	}
+	const after = await readHerdrAgentSnapshot(name);
+	return after !== null && herdrStateShowsTurn(entry.probe.before, after);
+}
+
+function markEntryDelivered(name: string, entry: OutboxEntry): void {
+	const pending = outbox.get(name);
+	pending?.delete(entry.messageId);
+	if (pending && pending.size === 0) outbox.delete(name);
+	saveState();
+	log(`prompt confirmed for ${name} with message id ${entry.messageId}`);
+	const baseline = autoPostBaselines.get(name);
 	if (baseline) {
 		scheduleAutoPost(name, {
-			roomId: entry.room_id,
+			roomId: entry.roomId,
 			roomSlug: entry.roomSlug,
 			roomClearedAt: entry.roomClearedAt,
 			baseline,
-			afterMessageId: entry.id
+			afterMessageId: entry.messageId
 		});
 	}
 }
 
-function dispatchMessage(name: string, entry: RoutedMessage): void {
-	const previous = dispatchChains.get(name) ?? Promise.resolve();
-	const next = previous
-		.catch(() => {
-			// The previous delivery already logged its own failure.
-		})
-		.then(() => deliverMessage(name, entry))
-		.catch((error: unknown) => {
-			log(`delivery error for ${name} in #${entry.roomSlug}: ${errorMessage(error)}`);
-		});
-	dispatchChains.set(name, next);
+async function pumpAgent(name: string): Promise<void> {
+	const pending = outbox.get(name);
+	if (!pending || pending.size === 0) return;
+	const entries = [...pending.values()].sort((a, b) => a.messageId - b.messageId);
+	for (const entry of entries) {
+		if (!agents.includes(name)) return;
+		if (!pending.has(entry.messageId)) continue;
+		const now = Date.now();
+		if (entry.acceptedAt !== undefined) {
+			if (await isEntryConfirmed(name, entry)) {
+				markEntryDelivered(name, entry);
+				continue;
+			}
+			if (now - entry.acceptedAt < CONFIRM_TIMEOUT_MS) continue;
+			entry.acceptedAt = undefined;
+			entry.nextAttemptAt = now + retryDelayMs(Math.max(1, entry.attempts));
+			entry.lastError = 'delivery not confirmed';
+			saveState();
+			log(
+				`prompt not confirmed for ${name} with message id ${entry.messageId}; kept pending and will retry (attempt ${entry.attempts})`
+			);
+			continue;
+		}
+		if (now < entry.nextAttemptAt) continue;
+		const prompt = buildPromptForMessage(entry.message);
+		if (AUTO_POST_ENABLED) autoPostBaselineFor(name);
+		entry.probe = await captureDeliveryProbe(name);
+		log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.messageId}`);
+		const result = await run(HERDR_BIN, ['agent', 'prompt', name, prompt], PROMPT_SUBMIT_TIMEOUT_MS);
+		if (result.ok) {
+			entry.attempts += 1;
+			entry.acceptedAt = Date.now();
+			entry.lastError = undefined;
+			saveState();
+			log(
+				`prompt accepted for ${name} with message id ${entry.messageId}; awaiting delivery confirmation`
+			);
+			continue;
+		}
+		const output = `${result.stderr}\n${result.stdout}`;
+		entry.attempts += 1;
+		entry.acceptedAt = undefined;
+		entry.nextAttemptAt = Date.now() + retryDelayMs(entry.attempts);
+		entry.lastError = result.error ?? (result.stderr.slice(0, 300) || 'herdr error');
+		saveState();
+		if (output.includes('agent_prompt_stalled')) {
+			log(
+				`prompt stalled for ${name} with message id ${entry.messageId}; not delivered, kept pending (attempt ${entry.attempts})`
+			);
+		} else if (output.includes('agent_not_found')) {
+			log(
+				`prompt failed for ${name} with message id ${entry.messageId}: agent_not_found; kept pending (attempt ${entry.attempts})`
+			);
+		} else {
+			log(
+				`prompt failed for ${name} with message id ${entry.messageId} (attempt ${entry.attempts}): ${result.error ?? ''} ${result.stderr.slice(0, 300)}; kept pending`
+			);
+		}
+	}
+}
+
+function scheduleOutboxPumps(): void {
+	for (const name of agents) {
+		const pending = outbox.get(name);
+		if (!pending || pending.size === 0) continue;
+		if (pumpChains.has(name)) continue;
+		const task = pumpAgent(name)
+			.catch((error: unknown) => {
+				log(`outbox error for ${name}: ${errorMessage(error)}`);
+			})
+			.finally(() => {
+				pumpChains.delete(name);
+			});
+		pumpChains.set(name, task);
+	}
+}
+
+function dropOutboxForRoom(roomId: string): void {
+	let changed = false;
+	for (const [name, pending] of [...outbox.entries()]) {
+		for (const [messageId, entry] of [...pending.entries()]) {
+			if (entry.roomId === roomId) {
+				pending.delete(messageId);
+				changed = true;
+				log(`dropped pending message ${messageId} for ${name} after room clear`);
+			}
+		}
+		if (pending.size === 0) outbox.delete(name);
+	}
+	if (changed) saveState();
 }
 
 async function pollRoom(room: Room): Promise<void> {
@@ -499,14 +751,13 @@ async function pollRoom(room: Room): Promise<void> {
 	if (!messages.length) return;
 	let changed = false;
 	for (const message of messages) {
-		if (message.id > (cursors.get(room.id) ?? 0)) {
-			cursors.set(room.id, message.id);
-			changed = true;
-		}
+		if (message.id <= (cursors.get(room.id) ?? 0)) continue;
 		if (isHermesAdapterNotice(message)) {
 			log(
 				`ignored message ${message.id} in #${room.slug} from ${message.author.username}: Hermes gateway notice is not actionable`
 			);
+			cursors.set(room.id, message.id);
+			changed = true;
 			continue;
 		}
 		const targets = targetsFor(message);
@@ -514,6 +765,8 @@ async function pollRoom(room: Room): Promise<void> {
 			log(
 				`message ${message.id} in #${room.slug} from ${message.author.username} has no other connected agent; ignored`
 			);
+			cursors.set(room.id, message.id);
+			changed = true;
 			continue;
 		}
 		const entry: RoutedMessage = {
@@ -522,9 +775,18 @@ async function pollRoom(room: Room): Promise<void> {
 			roomName: room.name,
 			roomClearedAt: room.cleared_at ?? null
 		};
-		for (const target of targets) dispatchMessage(target, entry);
+		let persisted = false;
+		for (const target of targets) {
+			if (enqueueMessageForAgent(target, entry)) persisted = true;
+		}
+		// Persist the outbox entries before the cursor advances. If the bridge
+		// dies between the two saves, the next start re-polls the message and
+		// dedupes it by agent and message id.
+		saveState();
+		cursors.set(room.id, message.id);
+		changed = true;
 		log(
-			`routed message ${message.id} in #${room.slug} from ${message.author.username} to ${targets.join(',')}`
+			`routed message ${message.id} in #${room.slug} from ${message.author.username} to ${targets.join(',')}${persisted ? '' : ' (already queued)'}`
 		);
 	}
 	if (changed) saveState();
@@ -713,6 +975,7 @@ async function main(): Promise<void> {
 				log(`poll #${room.slug} error: ${errorMessage(error)}`);
 			}
 		}
+		scheduleOutboxPumps();
 		await sleep(POLL_MS);
 	}
 }
@@ -732,6 +995,7 @@ function clearForRooms(fresh: Room[]): void {
 					: `watching new room #${room.slug} (${room.id})`
 			);
 		} else if (clearMarkers.has(room.id) && clearMarkers.get(room.id) !== nextClear) {
+			dropOutboxForRoom(room.id);
 			cursors.set(room.id, 0);
 			dirty = true;
 			log(`room #${room.slug} cleared; reset cursor to 0`);

@@ -114,6 +114,37 @@ export function snapshotFreebuffSession(
 	};
 }
 
+/**
+ * True when the agent's latest Freebuff transcript has a user message whose
+ * first line is exactly `promptHeader` (for example `#90 / @freebuff-22`).
+ * The transcript only records a user message once Freebuff accepted the
+ * prompt into a turn, so this is delivery evidence and not just a herdr
+ * command exit code.
+ */
+export function hasFreebuffPrompt(agentName: string, promptHeader: string): boolean {
+	const sessionDir = findFreebuffChatDir(agentName, null);
+	if (!sessionDir) return false;
+	const messages = readSessionMessages(sessionDir);
+	if (!messages) return false;
+	for (const message of messages) {
+		if (message.variant !== 'user') continue;
+		const texts: string[] = [];
+		if (typeof message.content === 'string' && message.content) texts.push(message.content);
+		if (Array.isArray(message.textAttachments)) {
+			for (const attachment of message.textAttachments) {
+				if (isRecord(attachment) && typeof attachment.content === 'string') {
+					texts.push(attachment.content);
+				}
+			}
+		}
+		for (const text of texts) {
+			const lines = text.split(/\r?\n/);
+			if (lines.some((line) => line.trim() === promptHeader)) return true;
+		}
+	}
+	return false;
+}
+
 function isNoReplyOnlyText(text: string): boolean {
 	return /^(?:\s*\[no-reply\]\s*)+$/i.test(text);
 }
