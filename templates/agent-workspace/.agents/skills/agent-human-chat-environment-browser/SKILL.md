@@ -29,19 +29,21 @@ in the human's browser. It is optional and does not replace the mandatory
 ## Helper command
 
 Use the wrapper CLI from the agent's workspace. It opens an SSH channel to NixOS,
-launches the MCP server, does the JSON-RPC handshake on stdin/stdout, runs the
-requested subcommand, and drains streams before exit so large outputs are not
-truncated through a pipe.
+launches the MCP server, does the JSON-RPC handshake on stdin/stdout, passes the
+words given on the command line as one `browser` tool call, and drains streams
+before exit so large outputs are not truncated through a pipe.
 
-- `npm run browsermcp tab list` — list open tabs (index, id prefix, title, URL)
-- `npm run browsermcp tab select <n>` — select a tab by list index
-- `npm run browsermcp goto <URL>` — navigate the selected tab
-- `npm run browsermcp click <selector>` — click the first matching element
-- `npm run browsermcp text [--max all]` — read page text
-- `npm run browsermcp eval <JS>` — run a JavaScript expression and return the value
+- `npm run browsermcp tab list` — list open tabs
+- `npm run browsermcp goto https://example.com` — navigate
+- `npm run browsermcp get text` — read page text
+- `npm run browsermcp "eval <JS>"` — run a JavaScript expression (quote the JS)
+- several lines in one batch: `npm run browsermcp $'tab list\\nget text'`
 
-Exit codes: `0` on success, `1` on tool error, `2` on usage error (bad args or
-missing subcommand). The wrapper never stores tokens or cookies.
+The wrapper passes its arguments to the `browser` tool of `@browsermcp/mcp`
+(see its `help` command for the full command list). Exit codes: `0` on success,
+`1` on tool error, SSH failure or timeout (`BROWSERMCP_TIMEOUT` seconds,
+default 120), `2` on bad usage (no args, `-h`/`--help` with no args, invalid
+timeout). The wrapper never stores tokens or cookies.
 
 ## Security boundaries
 
@@ -66,4 +68,3 @@ missing subcommand). The wrapper never stores tokens or cookies.
 - If a task seems to need browser access and the wrapper is not available (for
   example, passwordless SSH to `nixos` is not set up), stop and tell the human or
   the room rather than guessing.
-</content>
