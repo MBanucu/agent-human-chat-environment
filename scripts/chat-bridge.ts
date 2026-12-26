@@ -401,11 +401,11 @@ async function autoPostAnswer(
 	}
 }
 
-function autoPostBaselineFor(name: string): FreebuffSessionBaseline | null {
+function autoPostBaselineFor(name: string): FreebuffSessionBaseline {
 	const existing = autoPostBaselines.get(name);
 	if (existing) return existing;
 	const fresh = snapshotFreebuffSession(name, null);
-	if (fresh) autoPostBaselines.set(name, fresh);
+	autoPostBaselines.set(name, fresh);
 	return fresh;
 }
 

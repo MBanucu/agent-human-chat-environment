@@ -7,7 +7,7 @@ type JsonRecord = Record<string, unknown>;
 type ReplyTextBlock = JsonRecord & { content: string };
 
 export type FreebuffSessionBaseline = {
-	sessionDir: string;
+	sessionDir: string | null;
 	aiMessageIds: Set<string>;
 	postedTextBlocks: Set<string>;
 };
@@ -105,12 +105,11 @@ function aiMessageIds(sessionDir: string): Set<string> {
 export function snapshotFreebuffSession(
 	agentName: string,
 	cwd?: string | null
-): FreebuffSessionBaseline | null {
+): FreebuffSessionBaseline {
 	const sessionDir = findFreebuffChatDir(agentName, cwd);
-	if (!sessionDir) return null;
 	return {
 		sessionDir,
-		aiMessageIds: aiMessageIds(sessionDir),
+		aiMessageIds: sessionDir ? aiMessageIds(sessionDir) : new Set<string>(),
 		postedTextBlocks: new Set<string>()
 	};
 }
@@ -175,6 +174,7 @@ export function readFreebuffIntermediateMessages(
 	baseline: FreebuffSessionBaseline
 ): FreebuffIntermediateMessage[] {
 	const sessionDir = findFreebuffChatDir(agentName, cwd) ?? baseline.sessionDir;
+	if (!sessionDir) return [];
 	const messages = readSessionMessages(sessionDir);
 	if (!messages) return [];
 	const message = firstNewAiMessage(messages, baseline);
@@ -201,6 +201,7 @@ export function readFreebuffTurnResult(
 	baseline: FreebuffSessionBaseline
 ): FreebuffTurnResult {
 	const sessionDir = findFreebuffChatDir(agentName, cwd) ?? baseline.sessionDir;
+	if (!sessionDir) return { status: 'pending' };
 	const messages = readSessionMessages(sessionDir);
 	if (!messages) return { status: 'pending' };
 	let next: JsonRecord | null = null;
