@@ -73,6 +73,9 @@ function finish(code: number, output: ToolText | string | null): void {
 	if (settled) return;
 	settled = true;
 	clearTimeout(timer);
+	// Let stdout/stderr drain before Node exits; an immediate process.exit() can cut large replies on a pipe.
+	process.exitCode = code;
+	child.stdin.end();
 	child.kill();
 	if (typeof output === 'string') {
 		if (output) console.log(output);
@@ -81,7 +84,6 @@ function finish(code: number, output: ToolText | string | null): void {
 		if (output.text) log(output.text);
 	}
 	if (code !== 0 && stderrBuffer.trim()) console.error(stderrBuffer.trim());
-	process.exit(code);
 }
 
 const timer = setTimeout(() => {
