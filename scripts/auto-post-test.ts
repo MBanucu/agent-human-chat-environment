@@ -9,6 +9,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleep } from './lib/common.ts';
+import {
+	readFreebuffIntermediateMessages,
+	readFreebuffTurnResult,
+	snapshotFreebuffSession
+} from './lib/freebuff-session.ts';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const bridgePath = join(scriptDir, 'chat-bridge.ts');
@@ -110,6 +115,60 @@ const chatMessages: unknown[] = [
 	}
 ];
 writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+
+process.env.FREEBUFF_PROJECTS_DIR = projectsDir;
+const missingAgent = 'freebuff-2';
+const missingSessionDir = join(projectsDir, missingAgent, 'chats', 'session-new');
+rmSync(join(projectsDir, missingAgent), { recursive: true, force: true });
+const missingBaseline = snapshotFreebuffSession(missingAgent, null);
+check(
+	'snapshot creates an empty baseline when the first prompt has no transcript yet',
+	missingBaseline.sessionDir === null &&
+		missingBaseline.aiMessageIds.size === 0 &&
+		missingBaseline.postedTextBlocks.size === 0,
+	JSON.stringify({
+		sessionDir: missingBaseline.sessionDir,
+		aiMessageIds: [...missingBaseline.aiMessageIds]
+	})
+);
+check(
+	'first prompt result stays pending until the transcript exists',
+	readFreebuffTurnResult(missingAgent, null, missingBaseline).status === 'pending'
+);
+mkdirSync(missingSessionDir, { recursive: true, mode: 0o700 });
+const missingMessagesFile = join(missingSessionDir, 'chat-messages.json');
+const firstTranscriptEntry = {
+	id: 'ai-first-turn',
+	variant: 'ai',
+	content: '',
+	isComplete: false,
+	blocks: [
+		{ type: 'text', textType: 'text', content: 'First transcript working note' },
+		{ type: 'tool', content: '' }
+	]
+};
+writeFileSync(missingMessagesFile, JSON.stringify([firstTranscriptEntry]));
+const firstIntermediates = readFreebuffIntermediateMessages(missingAgent, null, missingBaseline);
+check(
+	'auto-post reads intermediate text from a transcript created after the baseline',
+	firstIntermediates.length === 1 &&
+		firstIntermediates[0]?.text === 'First transcript working note' &&
+		readFreebuffTurnResult(missingAgent, null, missingBaseline).status === 'pending',
+	JSON.stringify(firstIntermediates)
+);
+firstTranscriptEntry.isComplete = true;
+firstTranscriptEntry.blocks.push({
+	type: 'text',
+	textType: 'text',
+	content: 'First transcript final answer'
+});
+writeFileSync(missingMessagesFile, JSON.stringify([firstTranscriptEntry]));
+const firstResult = readFreebuffTurnResult(missingAgent, null, missingBaseline);
+check(
+	'auto-post reads the final answer from the transcript created after the baseline',
+	firstResult.status === 'answer' && firstResult.text === 'First transcript final answer',
+	JSON.stringify(firstResult)
+);
 
 function addMessage(
 	author: 'michael' | typeof agentName | 'hermes',
