@@ -212,6 +212,8 @@ function isHermesAdapterNotice(message: Message): boolean {
 		/^↪\s*Redirected current run\b/i.test(body) ||
 		/^Stopped before this turn started\b/i.test(body) ||
 		/^⚡\s*Interrupting current task\b/i.test(body) ||
+		/^⏩\s*Steered into current run\b/i.test(body) ||
+		/^⏳\s*(?:Queued for the next turn|Subagent working)\b/i.test(body) ||
 		/^⏳\s*Working\s+—/i.test(body) ||
 		/^⏳\s*Compressing context\b/i.test(body) ||
 		/^✅\s*Background task finished\b/i.test(body) ||
