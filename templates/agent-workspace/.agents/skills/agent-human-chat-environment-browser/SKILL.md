@@ -36,8 +36,8 @@ before exit so large outputs are not truncated through a pipe.
 - `npm run browsermcp tab list` — list open tabs
 - `npm run browsermcp goto https://example.com` — navigate
 - `npm run browsermcp get text` — read page text
-- `npm run browsermcp "eval <JS>"` — run a JavaScript expression (quote the JS)
-- several lines in one batch: `npm run browsermcp $'tab list\\nget text'`
+- `npm run browsermcp 'eval "() => document.title"'` — run a JavaScript expression
+- several lines in one batch: `npm run browsermcp $'tab list\nget text'`
 
 The wrapper passes its arguments to the `browser` tool of `@browsermcp/mcp`
 (see its `help` command for the full command list). Exit codes: `0` on success,
