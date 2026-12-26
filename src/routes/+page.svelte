@@ -91,6 +91,8 @@
 	let streamState = $state<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
 	let transcriptEl = $state<HTMLDivElement | undefined>(undefined);
 	let eventSource: EventSource | null = null;
+	let atBottom = true;
+	const BOTTOM_THRESHOLD = 32;
 
 	const activeRoom = $derived(rooms.find((room) => room.id === activeRoomId) ?? null);
 	const activeRooms = $derived(rooms.filter((room) => !room.archived_at));
@@ -111,7 +113,7 @@
 	);
 
 	$effect(() => {
-		if (!activeArchive && messages.length > 0 && transcriptEl) {
+		if (!activeArchive && messages.length > 0 && transcriptEl && atBottom) {
 			transcriptEl.scrollTop = transcriptEl.scrollHeight;
 		}
 	});
@@ -240,7 +242,7 @@
 				return;
 			}
 			activeArchive = data.archive;
-				replyingTo = null;
+			replyingTo = null;
 		} finally {
 			if (openingArchiveId === archiveId) openingArchiveId = null;
 		}
@@ -248,6 +250,7 @@
 
 	function closeArchive(): void {
 		activeArchive = null;
+		atBottom = true;
 	}
 
 	function forkSourceName(room: Room | null): string {
@@ -322,6 +325,7 @@
 			};
 			messages = [];
 			replyingTo = null;
+			atBottom = true;
 			if (data.cleared_at) {
 				clearStatus = `Archived ${data.cleared_count ?? 0} message(s) at ${formatDateTime(data.cleared_at)}.`;
 			}
@@ -355,6 +359,7 @@
 		openingArchiveId = null;
 		replyingTo = null;
 		copyNotice = null;
+		atBottom = true;
 		streamState = 'idle';
 		pluginRevisions = {};
 		const response = await fetch(`/api/rooms/${roomId}/messages`);
@@ -419,6 +424,13 @@
 		const maxHeight = 200;
 		element.style.height = `${Math.min(element.scrollHeight, maxHeight)}px`;
 		element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden';
+	}
+
+	function handleTranscriptScroll(): void {
+		const element = transcriptEl;
+		if (!element) return;
+		atBottom =
+			element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_THRESHOLD;
 	}
 
 	async function copyMessage(message: Message): Promise<void> {
@@ -734,7 +746,7 @@
 
 			<div class="workspace {showPluginRail ? 'with-plugins' : ''}">
 				<div class="chat-pane">
-					<div class="transcript" bind:this={transcriptEl}>
+					<div class="transcript" bind:this={transcriptEl} onscroll={handleTranscriptScroll}>
 						{#each displayedMessages as message (message.id)}
 							<article class="message {message.author.kind}">
 								<div class="meta">
