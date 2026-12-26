@@ -520,9 +520,11 @@ instead; an empty or whitespace-only value behaves like unset.
   per agent only to preserve order, and a failed submission is retried up to
   three times. Hermes gateway notices (for example `(no reply needed ...)`,
   `⚡ Interrupting current task ...`, `↪ Redirected current run ...`,
-  `Stopped before this turn started...`, `💾 Self-improvement review: ...` and
-  the duplicate provider-message-id warning) are ignored before routing and
-  logged, while substantive Hermes messages are still delivered. Agent
+  `Stopped before this turn started...`, `💾 Self-improvement review: ...`,
+  the busy-mode acknowledgements `⏩ Steered into current run ...` and
+  `⏳ Queued for the next turn ...`, and the duplicate provider-message-id
+  warning) are ignored before routing and logged, while substantive Hermes
+  messages are still delivered. Agent
   replies are posted through the helper with each agent's own token. When an
   agent does not post a reply itself, the bridge reads the agent's latest
   freebuff chat transcript under
