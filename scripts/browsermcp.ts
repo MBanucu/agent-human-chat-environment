@@ -1,0 +1,168 @@
+#!/usr/bin/env node
+// CLI wrapper for the Browser MCP server running on a remote machine (the NixOS host with Chrome).
+// It starts the server over SSH, does the MCP handshake on stdin/stdout, and runs one browser command.
+// Usage (Node >= 22.18 runs TypeScript directly through type stripping):
+//   node scripts/browsermcp.ts tab list
+//   node scripts/browsermcp.ts "goto https://example.com"
+//   node scripts/browsermcp.ts $'tab list\nget text'
+// Environment:
+//   BROWSERMCP_HOST      ssh destination of the machine that runs Chrome (default: nixos)
+//   BROWSERMCP_TIMEOUT   timeout in seconds (default: 120)
+import { spawn } from 'node:child_process';
+
+const host = process.env.BROWSERMCP_HOST ?? 'nixos';
+const timeoutSeconds = Number(process.env.BROWSERMCP_TIMEOUT ?? '120');
+
+function usage(): void {
+	const lines = [
+		'Usage:',
+		'  browsermcp.ts <command>            run one Browser MCP command line',
+		'  browsermcp.ts <command1>\\n<command2>   run several lines in one batch',
+		'',
+		'Examples:',
+		'  browsermcp.ts tab list',
+		'  browsermcp.ts goto https://example.com',
+		'  browsermcp.ts get text',
+		'',
+		'Commands are passed to the `browser` tool of @browsermcp/mcp (see its help command for the full list).',
+		`The server runs on BROWSERMCP_HOST (default: ${host}) over SSH.`
+	];
+	console.error(lines.join('\n'));
+}
+
+const args = process.argv.slice(2);
+if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
+	usage();
+	process.exit(args.length === 0 ? 2 : 0);
+}
+if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+	console.error(`BROWSERMCP_TIMEOUT must be a positive number of seconds, got: ${process.env.BROWSERMCP_TIMEOUT}`);
+	process.exit(2);
+}
+
+const commands = args.join(' ');
+const sshArgs = [
+	'-o',
+	'BatchMode=yes',
+	'-o',
+	'ConnectTimeout=10',
+	host,
+	'npx',
+	'--yes',
+	'@browsermcp/mcp@latest'
+];
+
+type McpMessage = {
+	id?: number | string;
+	result?: {
+		content?: { type?: string; text?: string }[];
+		isError?: boolean;
+	};
+	error?: { code?: number; message?: string; data?: unknown };
+};
+
+type ToolText = { text: string; isError: boolean };
+
+const child = spawn('ssh', sshArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+let stdoutBuffer = '';
+let stderrBuffer = '';
+let settled = false;
+const pending = new Map<number, (message: McpMessage) => void>();
+
+function finish(code: number, output: ToolText | string | null): void {
+	if (settled) return;
+	settled = true;
+	clearTimeout(timer);
+	child.kill();
+	if (typeof output === 'string') {
+		if (output) console.log(output);
+	} else if (output) {
+		const log = output.isError ? console.error : console.log;
+		if (output.text) log(output.text);
+	}
+	if (code !== 0 && stderrBuffer.trim()) console.error(stderrBuffer.trim());
+	process.exit(code);
+}
+
+const timer = setTimeout(() => {
+	finish(1, `browsermcp: no answer from ${host} within ${timeoutSeconds}s (still waiting for the browser or the SSH command)`);
+}, timeoutSeconds * 1000);
+
+child.on('error', (error) => finish(1, `browsermcp: could not start ssh: ${error.message}`));
+child.on('exit', () => {
+	if (!settled) {
+		finish(
+			1,
+			`browsermcp: the Browser MCP server on ${host} ended before answering${stderrBuffer.trim() ? `\n${stderrBuffer.trim()}` : ''}`
+		);
+	}
+});
+child.stderr.on('data', (chunk: Buffer) => {
+	stderrBuffer = (stderrBuffer + chunk.toString()).slice(-4000);
+});
+child.stdin.on('error', () => {
+	// The ssh process may close stdin early; the exit handler reports the failure.
+});
+child.stdout.on('data', (chunk: Buffer) => {
+	stdoutBuffer += chunk.toString();
+	let newline = stdoutBuffer.indexOf('\n');
+	while (newline >= 0) {
+		const line = stdoutBuffer.slice(0, newline).trim();
+		stdoutBuffer = stdoutBuffer.slice(newline + 1);
+		newline = stdoutBuffer.indexOf('\n');
+		if (!line) continue;
+		let message: McpMessage;
+		try {
+			message = JSON.parse(line) as McpMessage;
+		} catch {
+			// Not a protocol line (for example a banner from npx); keep it out of the way.
+			stderrBuffer = `${stderrBuffer}${line}\n`.slice(-4000);
+			continue;
+		}
+		if (typeof message.id === 'number') {
+			const resolve = pending.get(message.id);
+			if (resolve) {
+				pending.delete(message.id);
+				resolve(message);
+			}
+		}
+	}
+});
+
+function send(message: unknown): void {
+	child.stdin.write(`${JSON.stringify(message)}\n`);
+}
+
+function request(id: number, method: string, params: unknown): Promise<McpMessage> {
+	return new Promise((resolve) => {
+		pending.set(id, resolve);
+		send({ jsonrpc: '2.0', id, method, params });
+	});
+}
+
+async function main(): Promise<void> {
+	const init = await request(1, 'initialize', {
+		protocolVersion: '2025-06-18',
+		capabilities: {},
+		clientInfo: { name: 'agent-human-chat-environment', version: '0.1.0' }
+	});
+	if (init.error) {
+		finish(1, `browsermcp: initialize failed: ${init.error.message ?? JSON.stringify(init.error)}`);
+		return;
+	}
+	send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+	const call = await request(2, 'tools/call', { name: 'browser', arguments: { commands } });
+	if (call.error) {
+		finish(1, `browsermcp: tool call failed: ${call.error.message ?? JSON.stringify(call.error)}`);
+		return;
+	}
+	const text = (call.result?.content ?? [])
+		.filter((part) => part.type === 'text' && typeof part.text === 'string')
+		.map((part) => part.text ?? '')
+		.join('\n');
+	finish(call.result?.isError ? 1 : 0, { text, isError: Boolean(call.result?.isError) });
+}
+
+main().catch((error: unknown) => {
+	finish(1, `browsermcp: ${error instanceof Error ? error.message : String(error)}`);
+});
