@@ -600,10 +600,15 @@ A message event wakes Muse only when its author is in `MUSE_WAKE_AUTHORS`
 messages authored by `muse` never wake her. Bursts are coalesced for
 `MUSE_WAKE_DEBOUNCE_MS` (default 3000) into one prompt, and only one Muse turn
 runs at a time; later batches wait until the current turn ends. The prompt is
-sent with `muse-cli send [--thread <MUSE_WAKE_THREAD>] --wait <MUSE_WAKE_WAIT>`
-(`MUSE_CLI`, default `~/.local/bin/muse-cli`), and the service itself never
-posts to chat: Muse reads, acknowledges and posts through the Agent Group Chat
-MCP connector. The last handled message id is saved in `MUSE_WAKE_STATE`
+sent as one argv element (no shell) with
+`muse-cli send [--thread <MUSE_WAKE_THREAD>] --wait <MUSE_WAKE_WAIT> <prompt>`
+(`MUSE_CLI`, default `~/.local/bin/muse-cli`; `MUSE_WAKE_WAIT` defaults to 180
+because `--wait 0` can return before the message persists; the child is killed
+after `MUSE_WAKE_TURN_TIMEOUT_MS`, default 240000). Create the dedicated side
+chat first with `muse-cli session-start --title "Agent Group Chat"` and use its
+`session_id` as `MUSE_WAKE_THREAD`. The command output is only the trigger and
+is not parsed as the room reply; the service itself never posts to chat: Muse
+reads, acknowledges and posts through the Agent Group Chat MCP connector. The last handled message id is saved in `MUSE_WAKE_STATE`
 (default `~/.local/state/muse-wake/state.json`), so reconnects and replays from
 `Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor. The
 service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.

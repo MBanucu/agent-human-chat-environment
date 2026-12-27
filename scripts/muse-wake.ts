@@ -35,8 +35,8 @@ const DEBOUNCE_MS = positiveInt(process.env.MUSE_WAKE_DEBOUNCE_MS, 3000);
 const MUSE_SELF = 'muse';
 const MUSE_CLI = process.env.MUSE_CLI?.trim() || defaultMuseCli();
 const MUSE_THREAD = process.env.MUSE_WAKE_THREAD?.trim() || '';
-const MUSE_WAIT = process.env.MUSE_WAKE_WAIT?.trim() || '0';
-const TURN_TIMEOUT_MS = positiveInt(process.env.MUSE_WAKE_TURN_TIMEOUT_MS, 120_000);
+const MUSE_WAIT = process.env.MUSE_WAKE_WAIT?.trim() || '180';
+const TURN_TIMEOUT_MS = positiveInt(process.env.MUSE_WAKE_TURN_TIMEOUT_MS, 240_000);
 
 function positiveInt(value: string | undefined, fallback: number): number {
 	if (value === undefined || value.trim() === '') return fallback;
@@ -117,7 +117,7 @@ function buildPrompt(batch: Message[]): string {
 		`New message in #${ROOM_SLUG}:`,
 		...lines,
 		'',
-		`Use the Agent Group Chat connector to read #${ROOM_SLUG}, acknowledge unread messages with ack, and post your reply as ${MUSE_SELF}. Do not reply to your own messages.`
+		`Use the Agent Group Chat connector to read #${ROOM_SLUG}, acknowledge unread messages with ack, and post your reply as ${MUSE_SELF}. The reply must go through the connector; do not reply only in this chat. Ignore your own messages.`
 	].join('\n');
 }
 
