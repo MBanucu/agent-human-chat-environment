@@ -305,6 +305,9 @@ const bridgeEnv: NodeJS.ProcessEnv = {
 	CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS: '5000',
 	CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS: '1500',
 	CHAT_BRIDGE_RESET_TIMEOUT_MS: '2000',
+	CHAT_BRIDGE_CONFIRM_TIMEOUT_MS: '2000',
+	CHAT_BRIDGE_RETRY_BASE_MS: '100',
+	CHAT_BRIDGE_RETRY_MAX_MS: '500',
 	FREEBUFF_PROJECTS_DIR: projectsDir,
 	HERDR_BIN: herdrBin,
 	AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_LOG: herdrLog,
@@ -336,6 +339,34 @@ function writeAssistantMessage(id: string, blocks: unknown[]): void {
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 }
 
+// Freebuff records the submitted prompt as a user message once it starts the
+// turn. The bridge now requires that transcript evidence before it treats a
+// prompt as delivered. Mirror every observed prompt into the scratch
+// transcript so the auto-post checks exercise the real delivery path.
+let echoedPrompts = 0;
+function echoObservedPrompts(): void {
+	const blocks = promptBlocks();
+	const prefix = `agent prompt ${agentName} `;
+	let changed = false;
+	while (echoedPrompts < blocks.length) {
+		const block = blocks[echoedPrompts] ?? '';
+		echoedPrompts += 1;
+		chatMessages.push({
+			id: `user-${Date.now()}-${echoedPrompts}`,
+			variant: 'user',
+			content: block.startsWith(prefix) ? block.slice(prefix.length) : block
+		});
+		changed = true;
+	}
+	if (changed) writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+}
+
+async function waitForPrompts(count: number, label: string, timeoutMs = 5000): Promise<boolean> {
+	const ok = await waitFor(() => promptBlocks().length >= count, timeoutMs, label);
+	if (ok) echoObservedPrompts();
+	return ok;
+}
+
 try {
 	child = spawn(process.execPath, [bridgePath], {
 		env: bridgeEnv,
@@ -360,7 +391,7 @@ try {
 	if (!started) throw new Error('bridge did not start');
 
 	addMessage('michael', 'Please answer automatically');
-	const prompted = await waitFor(() => promptLines().length >= 1, 5000, 'first prompt');
+	const prompted = await waitForPrompts(1, 'first prompt');
 	check('bridge prompts the agent for the new room message', prompted, promptLines().join('; '));
 
 	chatMessages.push({
@@ -433,11 +464,7 @@ try {
 	);
 
 	addMessage('michael', 'Second question');
-	const secondPrompted = await waitFor(
-		() => promptLines().length >= 2,
-		5000,
-		'second prompt'
-	);
+	const secondPrompted = await waitForPrompts(2, 'second prompt');
 	check('bridge prompts again for a later message', secondPrompted);
 
 	const toolReplyId = nextMessageId;
@@ -460,7 +487,7 @@ try {
 	);
 
 	addMessage('michael', 'Third question');
-	const thirdPrompted = await waitFor(() => promptLines().length >= 3, 5000, 'third prompt');
+	const thirdPrompted = await waitForPrompts(3, 'third prompt');
 	check('bridge prompts again for the third message', thirdPrompted);
 	writeAssistantMessage('ai-new-3', [
 		{ type: 'text', textType: 'text', content: 'Trailing marker answer. [no-reply]' }
@@ -478,7 +505,7 @@ try {
 	);
 
 	addMessage('michael', 'Fourth question');
-	const fourthPrompted = await waitFor(() => promptLines().length >= 4, 5000, 'fourth prompt');
+	const fourthPrompted = await waitForPrompts(4, 'fourth prompt');
 	check('bridge prompts again for the fourth message', fourthPrompted);
 	writeAssistantMessage('ai-new-4', [
 		{ type: 'text', textType: 'reasoning', content: 'still working' }
@@ -507,7 +534,7 @@ try {
 	);
 
 	addMessage('michael', 'Fifth question');
-	const fifthPrompted = await waitFor(() => promptLines().length >= 5, 5000, 'fifth prompt');
+	const fifthPrompted = await waitForPrompts(5, 'fifth prompt');
 	check('bridge prompts again for the fifth message', fifthPrompted);
 	chatMessages.push({
 		id: 'ai-new-5',
@@ -544,7 +571,7 @@ try {
 	);
 
 	addMessage('michael', 'Sixth question');
-	const sixthPrompted = await waitFor(() => promptLines().length >= 6, 5000, 'sixth prompt');
+	const sixthPrompted = await waitForPrompts(6, 'sixth prompt');
 	check('bridge prompts again for the sixth message', sixthPrompted);
 	writeAssistantMessage('ai-new-6', [
 		{ type: 'text', textType: 'text', content: 'Real answer before marker block' },
@@ -565,7 +592,7 @@ try {
 	);
 
 	addMessage('michael', 'Seventh question');
-	const seventhPrompted = await waitFor(() => promptLines().length >= 7, 5000, 'seventh prompt');
+	const seventhPrompted = await waitForPrompts(7, 'seventh prompt');
 	check('bridge prompts again for the seventh message', seventhPrompted);
 	writeAssistantMessage('ai-new-7', [
 		{ type: 'text', textType: 'text', content: '[no-reply][no-reply]' }
@@ -594,10 +621,10 @@ try {
 
 	addMessage('michael', 'Immediate while working one');
 	addMessage('michael', 'Immediate while working two');
-	const immediatePrompts = await waitFor(
-		() => promptBlocks().length >= promptBlocksBeforeImmediate + 2,
-		1500,
-		'immediate prompts while agent is working'
+	const immediatePrompts = await waitForPrompts(
+		promptBlocksBeforeImmediate + 2,
+		'immediate prompts while agent is working',
+		1500
 	);
 	const immediateBlocks = promptBlocks().slice(
 		promptBlocksBeforeImmediate,
@@ -647,10 +674,10 @@ try {
 		`${promptBlocks().length - blocksBeforeNotices} prompt(s) for ${hermesNotices.length} notice(s)`
 	);
 	addMessage('hermes', 'Verified facts for the runbook: adapter lines 66-74 use a namespaced id.');
-	const substantivePrompted = await waitFor(
-		() => promptBlocks().length >= blocksBeforeNotices + 1,
-		3000,
-		'substantive Hermes prompt'
+	const substantivePrompted = await waitForPrompts(
+		blocksBeforeNotices + 1,
+		'substantive Hermes prompt',
+		3000
 	);
 	check(
 		'bridge still prompts agents for substantive Hermes messages',

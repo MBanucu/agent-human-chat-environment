@@ -30,8 +30,9 @@
 		"test:herdr": "node ./scripts/herdr-test.ts",
 		"test:bridge-clear": "node ./scripts/clear-new-test.ts",
 		"test:auto-post": "node ./scripts/auto-post-test.ts",
+		"test:outbox": "node ./scripts/outbox-test.ts",
 		"test:markdown": "node ./scripts/markdown-test.ts",
-		"test": "node ./scripts/smoke.ts && node ./scripts/markdown-test.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/clear-new-test.ts && node ./scripts/auto-post-test.ts && node ./scripts/lock-queue-test.ts"
+		"test": "node ./scripts/smoke.ts && node ./scripts/markdown-test.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/clear-new-test.ts && node ./scripts/auto-post-test.ts && node ./scripts/outbox-test.ts && node ./scripts/lock-queue-test.ts"
 	},
 	"devDependencies": {
 		"@commitlint/cli": "^21.3.0",
