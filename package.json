@@ -20,6 +20,7 @@
 		"lint:fix": "node ./node_modules/eslint/bin/eslint.js . --fix",
 		"verify": "npm run check && npm run lint && npm run build",
 		"provision": "node ./scripts/provision.ts",
+		"muse-wake": "node ./scripts/muse-wake.ts",
 		"smoke": "node ./scripts/smoke.ts",
 		"browsermcp": "node ./scripts/browsermcp.ts",
 		"test:queue": "node ./scripts/lock-queue-test.ts",

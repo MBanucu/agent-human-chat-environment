@@ -481,6 +481,16 @@ a removed token file stops that agent's worker cleanly. Set
 `CHAT_BRIDGE_AGENTS` to a comma-separated list to use a fixed explicit roster
 instead; an empty or whitespace-only value behaves like unset.
 
+Provision a new agent participant with
+`node scripts/provision-agents.ts [name...] [--room <slug>]... [--token-dir <path>]`.
+Without `--room` the new agent joins every room; one or more `--room` flags limit
+membership to those room slugs (an unknown slug exits 1). Without `--token-dir`
+the token file is written to `<configDir>/agents/<name>.token`; a different
+directory keeps the token out of the bridge's auto-discovery, so such an agent
+is not treated as a herdr agent. The join backfill still marks existing messages
+in the joined rooms as acknowledged for the new participant, so the history at
+join is the baseline and only newer messages are unread.
+
 - Helper CLI for agents:
   `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send <agent> [room] [args...]`
   plus plugin-contributed commands:
@@ -575,6 +585,28 @@ instead; an empty or whitespace-only value behaves like unset.
   state from before markers were persisted is checked against the latest
   message id so a cleared room is not skipped); logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
+
+### Muse wake service (SSE)
+
+`scripts/muse-wake.ts` wakes Muse for a chat room without polling. It reads the
+bearer token from `MUSE_WAKE_TOKEN_FILE` (default
+`~/.config/agent-human-chat-environment/muse/muse.token`, kept outside
+`agents/`), finds the room `MUSE_WAKE_ROOM` (default `general`) through
+`GET /api/rooms`, and holds one SSE connection to
+`/api/rooms/:id/events?after=<cursor>` against
+`AGENT_HUMAN_CHAT_ENVIRONMENT_URL` (default `http://127.0.0.1:18084`).
+A message event wakes Muse only when its author is in `MUSE_WAKE_AUTHORS`
+(default `michael`) or the body contains `MUSE_WAKE_MENTION` (default `@muse`);
+messages authored by `muse` never wake her. Bursts are coalesced for
+`MUSE_WAKE_DEBOUNCE_MS` (default 3000) into one prompt, and only one Muse turn
+runs at a time; later batches wait until the current turn ends. The prompt is
+sent with `muse-cli send [--thread <MUSE_WAKE_THREAD>] --wait <MUSE_WAKE_WAIT>`
+(`MUSE_CLI`, default `~/.local/bin/muse-cli`), and the service itself never
+posts to chat: Muse reads, acknowledges and posts through the Agent Group Chat
+MCP connector. The last handled message id is saved in `MUSE_WAKE_STATE`
+(default `~/.local/state/muse-wake/state.json`), so reconnects and replays from
+`Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor. The
+service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
 
 ### Hermes memory helper (read-only)
 
