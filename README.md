@@ -595,23 +595,33 @@ bearer token from `MUSE_WAKE_TOKEN_FILE` (default
 `GET /api/rooms`, and holds one SSE connection to
 `/api/rooms/:id/events?after=<cursor>` against
 `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` (default `http://127.0.0.1:18084`).
-A message event wakes Muse only when its author is in `MUSE_WAKE_AUTHORS`
-(default `michael`) or the body contains `MUSE_WAKE_MENTION` (default `@muse`);
-messages authored by `muse` never wake her. Bursts are coalesced for
-`MUSE_WAKE_DEBOUNCE_MS` (default 3000) into one prompt, and only one Muse turn
-runs at a time; later batches wait until the current turn ends. The prompt is
-sent as one argv element (no shell) with
-`muse-cli send [--thread <MUSE_WAKE_THREAD>] --wait <MUSE_WAKE_WAIT> <prompt>`
+On first start for a room (no saved state for that room id) it baselines the
+cursor to the latest existing message id, so old room history is not replayed
+as wake-ups; reconnects after that reuse the saved cursor. A message event
+wakes Muse only when its author is in `MUSE_WAKE_AUTHORS` (default `michael`)
+or the body contains `MUSE_WAKE_MENTION` (default `@muse`); messages authored by
+`muse` never wake her. Bursts are coalesced for `MUSE_WAKE_DEBOUNCE_MS`
+(default 3000) into one prompt, and only one Muse turn runs at a time; later
+batches wait until the current turn ends. `MUSE_WAKE_THREAD` is required and
+must come from the dedicated side chat created with
+`muse-cli session-start --title "Agent Group Chat"`; the service exits 1 when it
+is missing, so prompts cannot go to Muse's main chat. The prompt is sent as one
+argv element (no shell) with
+`muse-cli send --thread <MUSE_WAKE_THREAD> --wait <MUSE_WAKE_WAIT> <prompt>`
 (`MUSE_CLI`, default `~/.local/bin/muse-cli`; `MUSE_WAKE_WAIT` defaults to 180
-because `--wait 0` can return before the message persists; the child is killed
-after `MUSE_WAKE_TURN_TIMEOUT_MS`, default 240000). Create the dedicated side
-chat first with `muse-cli session-start --title "Agent Group Chat"` and use its
-`session_id` as `MUSE_WAKE_THREAD`. The command output is only the trigger and
-is not parsed as the room reply; the service itself never posts to chat: Muse
-reads, acknowledges and posts through the Agent Group Chat MCP connector. The last handled message id is saved in `MUSE_WAKE_STATE`
+and must be above 0 because `--wait 0` can return before the message persists;
+the child timeout is the larger of `MUSE_WAKE_TURN_TIMEOUT_MS` and the wait plus
+30 seconds, and a running child is terminated on shutdown). The command output
+is only the trigger and is not parsed as the room reply; the service itself
+never posts to chat: Muse reads, acknowledges and posts through the Agent Group
+Chat MCP connector. The last handled message id is saved in `MUSE_WAKE_STATE`
 (default `~/.local/state/muse-wake/state.json`), so reconnects and replays from
 `Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor. The
 service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
+`scripts/muse-wake-test.ts` covers the policy, self-skip, debounce,
+single-flight, first-start baseline, replay, reconnect, clear, shutdown and
+config checks against a local SSE stub and a fake `muse-cli`;
+`scripts/provision-agents-test.ts` covers the provisioning flags and backfill.
 
 ### Hermes memory helper (read-only)
 

@@ -35,8 +35,13 @@ const DEBOUNCE_MS = positiveInt(process.env.MUSE_WAKE_DEBOUNCE_MS, 3000);
 const MUSE_SELF = 'muse';
 const MUSE_CLI = process.env.MUSE_CLI?.trim() || defaultMuseCli();
 const MUSE_THREAD = process.env.MUSE_WAKE_THREAD?.trim() || '';
-const MUSE_WAIT = process.env.MUSE_WAKE_WAIT?.trim() || '180';
-const TURN_TIMEOUT_MS = positiveInt(process.env.MUSE_WAKE_TURN_TIMEOUT_MS, 240_000);
+const MUSE_WAIT_SECONDS = positiveInt(process.env.MUSE_WAKE_WAIT, 180);
+const MUSE_WAIT = String(MUSE_WAIT_SECONDS);
+// The child timeout must stay above the muse-cli wait so an in-flight turn is not killed early.
+const TURN_TIMEOUT_MS = Math.max(
+	positiveInt(process.env.MUSE_WAKE_TURN_TIMEOUT_MS, 0),
+	MUSE_WAIT_SECONDS * 1000 + 30_000
+);
 
 function positiveInt(value: string | undefined, fallback: number): number {
 	if (value === undefined || value.trim() === '') return fallback;
@@ -101,6 +106,20 @@ async function findRoomId(token: string): Promise<string> {
 	return room.id;
 }
 
+async function fetchLatestMessageId(roomId: string, token: string): Promise<number> {
+	const response = await fetch(
+		`${BASE_URL}/api/rooms/${encodeURIComponent(roomId)}/messages?after=0`,
+		{ headers: { authorization: `Bearer ${token}` } }
+	);
+	if (!response.ok) throw new Error(`GET room messages failed: HTTP ${response.status}`);
+	const data = (await response.json()) as { messages?: { id: number }[] };
+	let latest = 0;
+	for (const message of data.messages ?? []) {
+		if (Number.isFinite(message.id) && message.id > latest) latest = message.id;
+	}
+	return latest;
+}
+
 function qualifies(message: Message): boolean {
 	const author = (message.author?.username ?? '').toLowerCase();
 	if (!author || author === MUSE_SELF) return false;
@@ -125,6 +144,7 @@ let pending: Message[] = [];
 let debounceTimer: NodeJS.Timeout | null = null;
 let inFlight = false;
 let queued: Message[] = [];
+let activeChild: ReturnType<typeof spawn> | null = null;
 
 function scheduleWake(message: Message): void {
 	pending.push(message);
@@ -145,17 +165,17 @@ function scheduleWake(message: Message): void {
 
 function runTurn(batch: Message[]): void {
 	inFlight = true;
-	const args = ['send'];
-	if (MUSE_THREAD) args.push('--thread', MUSE_THREAD);
-	args.push('--wait', MUSE_WAIT, buildPrompt(batch));
+	const args = ['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(batch)];
 	log(`waking muse for ${batch.length} message(s)`);
 	let settled = false;
+	let proc: ReturnType<typeof spawn> | null = null;
 	const finish = (note: string) => {
 		if (settled) return;
 		settled = true;
 		inFlight = false;
+		if (proc !== null && activeChild === proc) activeChild = null;
 		log(note);
-		if (queued.length > 0) {
+		if (queued.length > 0 && !stopping) {
 			const next = queued;
 			queued = [];
 			runTurn(next);
@@ -163,6 +183,8 @@ function runTurn(batch: Message[]): void {
 	};
 	try {
 		const child = spawn(MUSE_CLI, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+		proc = child;
+		activeChild = child;
 		let stderr = '';
 		child.stderr?.on('data', (chunk: Buffer) => {
 			stderr = (stderr + chunk.toString('utf8')).slice(-500);
@@ -180,6 +202,7 @@ function runTurn(batch: Message[]): void {
 			clearTimeout(timer);
 			finish(code === 0 ? 'muse-cli send finished' : `muse-cli exited ${code}: ${stderr.trim()}`);
 		});
+		if (stopping) child.kill('SIGTERM');
 	} catch (error: unknown) {
 		finish(`muse-cli failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
@@ -244,13 +267,18 @@ async function consumeStream(
 
 let stopping = false;
 async function main(): Promise<void> {
+	if (!MUSE_THREAD) throw new Error('MUSE_WAKE_THREAD is required: create a side chat with muse-cli session-start first');
+	if (MUSE_WAIT_SECONDS <= 0) throw new Error('MUSE_WAKE_WAIT must be greater than 0');
 	const token = readToken();
 	const roomId = await findRoomId(token);
 	const state = loadState();
 	if (state.room_id !== roomId) {
+		// First start for this room: treat the current room history as the baseline so
+		// old messages do not wake Muse. Later reconnects reuse the saved cursor.
 		state.room_id = roomId;
-		state.last_id = 0;
+		state.last_id = await fetchLatestMessageId(roomId, token);
 		saveState(state);
+		log(`new state for #${ROOM_SLUG}: baseline at id ${state.last_id}`);
 	}
 	let retryDelay = 1000;
 	while (!stopping) {
@@ -292,6 +320,7 @@ async function main(): Promise<void> {
 function requestStop(): void {
 	stopping = true;
 	activeController?.abort();
+	if (activeChild) activeChild.kill('SIGTERM');
 }
 process.on('SIGTERM', requestStop);
 process.on('SIGINT', requestStop);
