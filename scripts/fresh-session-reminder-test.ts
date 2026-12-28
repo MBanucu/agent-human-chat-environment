@@ -14,6 +14,9 @@ import {
 	utimesSync,
 	writeFileSync
 } from 'node:fs';
+import {
+	FRESH_SESSION_COMPACTION_THRESHOLD
+} from './context-status.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -25,7 +28,7 @@ const bridgePath = join(scriptDir, 'chat-bridge.ts');
 const fakeHerdrPath = join(scriptDir, 'fake-herdr.ts');
 const agentName = 'freebuff-1';
 const agentToken = 'test-token-freebuff-1';
-const threshold = 20;
+const threshold = FRESH_SESSION_COMPACTION_THRESHOLD;
 const reminderMarker = '[context] Fresh-session reminder:';
 
 let failed = false;
@@ -106,8 +109,8 @@ function writeSessionLog(sessionDir: string, compactions: number, tokens: number
 				level: 'INFO',
 				timestamp: `2026-12-28T04:${String(index).padStart(2, '0')}:00.000Z`,
 				data: {
-					axiomEvent: 'context_compaction.first_output',
-					compaction_root_run_id: `root-${index}`
+					axiomEvent: 'context_compaction_completed',
+					compaction_id: `compaction-${index + 1}`
 				}
 			})
 		);
@@ -353,9 +356,12 @@ try {
 		fifthPrompt !== null && fifthPrompt.includes(reminderMarker),
 		fifthPrompt?.slice(-240) ?? 'no prompt'
 	);
-
+	// Write session-2's log.jsonl now so its mtime is newer than session-1's
+	// log.jsonl (last written during the second prompt check). The bridge picks
+	// the session with the newest log.jsonl, so this makes it pick session-2.
 	writeSessionLog(secondSessionDir, 1, 12000);
 	writeTranscript(secondSessionDir, [completedAnswer('ai-fresh', 'Fresh session answer')]);
+	setSessionTimes(firstSessionDir, '2026-12-28T04:10:00.000Z');
 	setSessionTimes(secondSessionDir, '2026-12-28T05:00:00.000Z');
 	const sixth = addMessage('First task after a fresh session');
 	const sixthPrompt = await promptFor(sixth.id, 'prompt in the fresh session');
@@ -373,6 +379,8 @@ try {
 		stdout.split('\n').filter((line) => line.includes('fresh-session reminder')).join(' | ')
 	);
 	check('bridge output does not contain token contents', !`${stdout}\n${stderr}`.includes(agentToken));
+
+
 } finally {
 	if (child) {
 		if (child.exitCode === null) {
