@@ -245,7 +245,6 @@ async function postReply(text: string, generation: number): Promise<boolean> {
 const activeChildren = new Set<ReturnType<typeof spawn>>();
 let sendChain: Promise<void> = Promise.resolve();
 let sendsSinceReply = 0;
-let sendsInFlight = 0;
 let suppressNextReply = false;
 let suppressUntil = 0;
 const CLEAR_SUPPRESS_MS = 60_000;
@@ -296,21 +295,13 @@ async function sendPrompt(message: Message, generation: number): Promise<void> {
 			return;
 		}
 		log(`waking muse for message #${message.id}`);
-		const code = await (async () => {
-			sendsInFlight += 1;
-			try {
-				return (
-					await runCli(
-						['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
-						SEND_TIMEOUT_MS
-					)
-				).code;
-			} finally {
-				sendsInFlight -= 1;
-			}
-		})();
+		const code = (await runCli(
+			['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
+			SEND_TIMEOUT_MS
+		)).code;
 		if (code === 0) {
 			sendsSinceReply += 1;
+			log(`muse woke for message #${message.id}`);
 			return;
 		}
 		log(`muse-cli send for message #${message.id} exited ${code} (attempt ${attempt}/3)`);
@@ -509,7 +500,12 @@ async function main(): Promise<void> {
 					state.last_id = 0;
 					saveState(state);
 					roomGeneration += 1;
-					if (sendsSinceReply > 0 || sendsInFlight > 0) {
+					// Set suppression only when a completed send is awaiting a
+					// background reply that may still arrive after the clear.
+					// A child that clear itself kills cannot produce a late reply,
+					// so in-flight sends (sendsSinceReply === 0) must not set
+					// suppression.
+					if (sendsSinceReply > 0) {
 						suppressNextReply = true;
 						suppressUntil = Date.now() + CLEAR_SUPPRESS_MS;
 					}
