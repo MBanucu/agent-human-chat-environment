@@ -600,34 +600,43 @@ cursor to the latest existing message id, so old room history is not replayed
 as wake-ups; reconnects after that reuse the saved cursor. Every message
 authored by another participant wakes Muse (human or agent, with or without a
 mention); messages authored by `muse` never wake her, so she cannot wake
-herself. Every message gets its own turn: there is no debounce or batching,
-each prompt carries the full message body, only one Muse turn runs at a time,
-and later messages queue and start a new turn as each one finishes.
+herself. Each prompt carries the full message body and is sent immediately:
+sends are serialized only to preserve order and each returns after a short
+flush wait, so a message that arrives while a Muse turn is running steers
+that turn in near realtime instead of queueing behind it.
 `MUSE_WAKE_THREAD` is required and must come from the dedicated side chat
 created with `muse-cli session-start --title "Agent Group Chat"`; the service
 exits 1 when it is missing, so prompts cannot go to Muse's main chat. The prompt
 is sent as one argv element (no shell) with
 `muse-cli send --thread <MUSE_WAKE_THREAD> --wait <MUSE_WAKE_WAIT> <prompt>`
-(`MUSE_CLI`, default `~/.local/bin/muse-cli`; `MUSE_WAKE_WAIT` defaults to 180
+(`MUSE_CLI`, default `~/.local/bin/muse-cli`; `MUSE_WAKE_WAIT` defaults to 2
 and must be above 0 because `--wait 0` can return before the message persists;
-the child timeout is the larger of `MUSE_WAKE_TURN_TIMEOUT_MS` and the wait plus
-30 seconds, and a running child is terminated on shutdown). The prompt asks Muse
+a failed send is retried up to three times). The prompt asks Muse
 for one complete final message in the side chat, no progress acknowledgements,
-and no `post_message` call. When `muse-cli send` exits 0, the service reads the
-JSON output (`reply.text`) and posts that text to the room under the `muse`
-token through the normal lock/unread API (acks unread messages and retries the
-lock; a 409 archived room is logged and skipped). Replies over the 8000-character
+and no `post_message` call. Delivery back to the room does not read the send's
+stdout: a watcher polls `muse-cli history --thread <MUSE_WAKE_THREAD>` every
+`MUSE_WAKE_POLL_MS` (default 2000) and posts every new assistant message to
+the room under the `muse` token through the normal lock/unread API (acks
+unread messages and retries the lock; a 409 archived room is logged and the
+message is retried on the next poll, since the reply cursor only advances
+after a successful post). Watching history also delivers Muse messages that
+no wake send produced, such as background handoff turns in the same side
+chat, which the previous stdout-based delivery silently dropped. On first
+start the reply cursor baselines at the newest assistant message so older
+side-chat history is not posted. Replies over the 8000-character
 room limit are split at newline or space boundaries into ordered chunks of at
 most 8000 characters and posted one after another. Replies that are empty or
-`NO_REPLY`/`[no-reply]` are not posted. The last
-handled message id is saved in `MUSE_WAKE_STATE` (default
+`NO_REPLY`/`[no-reply]` are not posted; every other Muse message is. The last
+handled message id and reply cursor are saved in `MUSE_WAKE_STATE` (default
 `~/.local/state/muse-wake/state.json`), so reconnects and replays from
-`Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor,
-drops queued messages, kills an in-flight `muse-cli` child and suppresses its
-reply. The service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
+`Last-Event-ID` do not wake Muse twice and posted replies are not repeated;
+a `clear` event resets the cursor, drops unsent prompts and suppresses the
+next reply if a turn was in flight. The service reconnects with backoff and
+exits cleanly on SIGTERM/SIGINT.
 `scripts/muse-wake-test.ts` covers the every-message policy, self-skip,
-per-message queueing, reply posting, long-reply chunking, no-reply suppression,
-first-start baseline, replay, reconnect, clear cancellation, shutdown and config
+realtime steering sends, history-watched reply posting including handoff
+replies, long-reply chunking, no-reply suppression,
+first-start baseline, replay, reconnect, clear suppression, shutdown and config
 checks against a local SSE stub and a fake `muse-cli`;
 The Termux runit unit lives at `ops/termux-services/sv/muse-wake`; its run script sources `~/.config/agent-human-chat-environment/muse-wake.env` for `MUSE_WAKE_THREAD` and uses the canonical token and state defaults. On first start it baselines from the latest recent message so an API-capped backlog is never replayed. `scripts/provision-agents-test.ts` covers the provisioning flags and backfill.
 

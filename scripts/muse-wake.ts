@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 // Wake Muse when any message from another author appears in a chat room.
-// Holds one SSE connection to /api/rooms/:id/events as the muse participant,
-// queues every message, runs one Muse turn at a time, and posts the completed
-// reply to the room under the muse participant token.
+// Holds one SSE connection to /api/rooms/:id/events as the muse participant
+// and sends every message to Muse's side chat immediately, so a message that
+// arrives while a turn is running steers that turn instead of queueing behind
+// it. A separate watcher polls the side-chat history and posts every new
+// assistant message to the room under the muse participant token, except
+// NO_REPLY. Watching history (instead of reading one send's stdout) also
+// delivers Muse messages that no wake send produced, such as background
+// handoff turns in the same side chat.
 //
 // Usage: AGENT_HUMAN_CHAT_ENVIRONMENT_URL=... MUSE_WAKE_TOKEN_FILE=... node scripts/muse-wake.ts
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -19,7 +24,8 @@ type Message = {
 	body: string;
 	author?: MessageAuthor;
 };
-type WakeState = { room_id: string | null; last_id: number };
+type WakeState = { room_id: string | null; last_id: number; reply_seq: number | null };
+type HistoryMessage = { seq: number; text: string };
 
 const BASE_URL = (process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084').replace(
 	/\/+$/,
@@ -29,13 +35,14 @@ const ROOM_SLUG = process.env.MUSE_WAKE_ROOM?.trim() || 'general';
 const MUSE_SELF = 'muse';
 const MUSE_CLI = process.env.MUSE_CLI?.trim() || defaultMuseCli();
 const MUSE_THREAD = process.env.MUSE_WAKE_THREAD?.trim() || '';
-const MUSE_WAIT_SECONDS = positiveInt(process.env.MUSE_WAKE_WAIT, 180);
+// Short flush wait only: the send must return while Muse's turn keeps
+// running, otherwise later messages cannot steer it. `--wait 0` can return
+// before the message persists, so the wait stays above zero.
+const MUSE_WAIT_SECONDS = positiveInt(process.env.MUSE_WAKE_WAIT, 2);
 const MUSE_WAIT = String(MUSE_WAIT_SECONDS);
-// The child timeout must stay above the muse-cli wait so an in-flight turn is not killed early.
-const TURN_TIMEOUT_MS = Math.max(
-	positiveInt(process.env.MUSE_WAKE_TURN_TIMEOUT_MS, 0),
-	MUSE_WAIT_SECONDS * 1000 + 30_000
-);
+const SEND_TIMEOUT_MS = MUSE_WAIT_SECONDS * 1000 + 30_000;
+const REPLY_POLL_MS = Math.max(100, positiveInt(process.env.MUSE_WAKE_POLL_MS, 2000));
+const HISTORY_LIMIT = 50;
 
 function positiveInt(value: string | undefined, fallback: number): number {
 	if (value === undefined || value.trim() === '') return fallback;
@@ -74,9 +81,15 @@ function loadState(): WakeState {
 	try {
 		const parsed = JSON.parse(readFileSync(STATE_FILE, 'utf8')) as Partial<WakeState>;
 		const lastId = typeof parsed.last_id === 'number' && parsed.last_id >= 0 ? parsed.last_id : 0;
-		return { room_id: typeof parsed.room_id === 'string' ? parsed.room_id : null, last_id: lastId };
+		const replySeq =
+			typeof parsed.reply_seq === 'number' && parsed.reply_seq >= 0 ? parsed.reply_seq : null;
+		return {
+			room_id: typeof parsed.room_id === 'string' ? parsed.room_id : null,
+			last_id: lastId,
+			reply_seq: replySeq
+		};
 	} catch {
-		return { room_id: null, last_id: 0 };
+		return { room_id: null, last_id: 0, reply_seq: null };
 	}
 }
 
@@ -130,18 +143,8 @@ function buildPrompt(message: Message): string {
 		`New message #${message.id} in #${ROOM_SLUG} from @${author}:`,
 		message.body ?? '',
 		'',
-		`Answer in this side chat with one complete final message; do not send progress acknowledgements and do not call post_message. Your single final reply is posted automatically to #${ROOM_SLUG} as ${MUSE_SELF}. Use the Agent Group Chat connector only to read or ack messages if needed. If no reply is needed, reply with NO_REPLY.`
+		`Answer in this side chat with one complete final message; do not send progress acknowledgements and do not call post_message. Every final message you write in this side chat is posted automatically to #${ROOM_SLUG} as ${MUSE_SELF}, except NO_REPLY. Messages may arrive while you are already working; incorporate them into the running turn and cover them in your reply instead of answering each one separately. Use the Agent Group Chat connector only to read or ack messages if needed. If no reply is needed, reply with NO_REPLY.`
 	].join('\n');
-}
-
-function extractReply(stdout: string): string | null {
-	try {
-		const parsed = JSON.parse(stdout.trim()) as { reply?: { text?: unknown } };
-		const text = parsed.reply?.text;
-		return typeof text === 'string' ? text : null;
-	} catch {
-		return null;
-	}
 }
 
 function isNoReply(text: string): boolean {
@@ -219,96 +222,182 @@ async function postChunk(text: string, generation: number): Promise<boolean> {
 	return false;
 }
 
-async function postReply(text: string, generation: number): Promise<void> {
+async function postReply(text: string, generation: number): Promise<boolean> {
 	if (isNoReply(text)) {
 		log('muse replied NO_REPLY; nothing posted');
-		return;
+		return true;
 	}
 	const chunks = splitReply(text);
 	for (let index = 0; index < chunks.length; index++) {
 		const posted = await postChunk(chunks[index], generation);
-		if (!posted) return;
+		if (!posted) return false;
 		if (index < chunks.length - 1) log(`muse reply part ${index + 1}/${chunks.length} posted`);
 	}
 	if (chunks.length > 1) log(`muse reply posted in ${chunks.length} parts`);
 	else log('muse reply posted');
+	return true;
 }
 
-let queued: Message[] = [];
-let inFlight = false;
-let activeChild: ReturnType<typeof spawn> | null = null;
+const activeChildren = new Set<ReturnType<typeof spawn>>();
+let sendChain: Promise<void> = Promise.resolve();
+let sendsSinceReply = 0;
+let sendsInFlight = 0;
+let suppressNextReply = false;
+let suppressUntil = 0;
+const CLEAR_SUPPRESS_MS = 60_000;
+let wakeState: WakeState | null = null;
 
-function enqueue(message: Message): void {
-	if (inFlight) {
-		queued.push(message);
-		log(`muse turn busy; queued message #${message.id}`);
-		return;
-	}
-	void runTurn(message);
-}
-
-function runTurn(message: Message): void {
-	inFlight = true;
-	const generation = roomGeneration;
-	const args = ['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)];
-	log(`waking muse for message #${message.id}`);
-	let settled = false;
-	let proc: ReturnType<typeof spawn> | null = null;
-	const finish = (note: string) => {
-		if (settled) return;
-		settled = true;
-		inFlight = false;
-		if (proc !== null && activeChild === proc) activeChild = null;
-		log(note);
-		if (queued.length > 0 && !stopping) {
-			const next = queued.shift();
-			if (next) runTurn(next);
+function runCli(args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
+	return new Promise((resolve) => {
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(MUSE_CLI, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+		} catch (error: unknown) {
+			log('muse-cli spawn failed:', error instanceof Error ? error.message : String(error));
+			resolve({ code: null, stdout: '' });
+			return;
 		}
-	};
-	try {
-		const child = spawn(MUSE_CLI, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-		proc = child;
-		activeChild = child;
-		let stderr = '';
+		activeChildren.add(child);
 		let stdout = '';
-		child.stderr?.on('data', (chunk: Buffer) => {
-			stderr = (stderr + chunk.toString('utf8')).slice(-500);
-		});
 		child.stdout?.on('data', (chunk: Buffer) => {
 			if (stdout.length < 1_000_000) stdout += chunk.toString('utf8');
 		});
+		child.stderr?.on('data', () => {});
 		const timer = setTimeout(() => {
 			log('muse-cli timed out; killing child');
 			child.kill('SIGTERM');
-		}, TURN_TIMEOUT_MS);
+		}, timeoutMs);
+		let settled = false;
+		const finish = (code: number | null) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			activeChildren.delete(child);
+			resolve({ code, stdout });
+		};
 		child.on('error', (error) => {
-			clearTimeout(timer);
-			finish(`muse-cli spawn failed: ${error.message}`);
+			log('muse-cli spawn failed:', error.message);
+			finish(null);
 		});
-		child.on('close', (code) => {
-			clearTimeout(timer);
-			if (code !== 0) {
-				finish(`muse-cli exited ${code}: ${stderr.trim()}`);
-				return;
-			}
-			if (generation !== roomGeneration) {
-				finish('room cleared; reply dropped');
-				return;
-			}
-			const reply = extractReply(stdout);
-			if (reply === null) {
-				finish('muse-cli send finished (no parsable reply)');
-				return;
-			}
-			void postReply(reply, generation)
-				.catch((error: unknown) =>
-					log('reply post failed:', error instanceof Error ? error.message : String(error))
-				)
-				.finally(() => finish('muse-cli send finished'));
-		});
+		child.on('close', (code) => finish(code));
 		if (stopping) child.kill('SIGTERM');
-	} catch (error: unknown) {
-		finish(`muse-cli failed: ${error instanceof Error ? error.message : String(error)}`);
+	});
+}
+
+async function sendPrompt(message: Message, generation: number): Promise<void> {
+	for (let attempt = 1; attempt <= 3; attempt++) {
+		if (generation !== roomGeneration || stopping) {
+			log(`room cleared; message #${message.id} not sent`);
+			return;
+		}
+		log(`waking muse for message #${message.id}`);
+		const code = await (async () => {
+			sendsInFlight += 1;
+			try {
+				return (
+					await runCli(
+						['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
+						SEND_TIMEOUT_MS
+					)
+				).code;
+			} finally {
+				sendsInFlight -= 1;
+			}
+		})();
+		if (code === 0) {
+			sendsSinceReply += 1;
+			return;
+		}
+		log(`muse-cli send for message #${message.id} exited ${code} (attempt ${attempt}/3)`);
+		if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+	}
+	log(`muse-cli send for message #${message.id} failed after retries`);
+}
+
+function enqueue(message: Message): void {
+	// Sends are serialized only to preserve message order; each send returns
+	// after the short flush wait, so a running turn is steered in near
+	// realtime instead of waiting for the previous turn to finish.
+	const generation = roomGeneration;
+	sendChain = sendChain.then(() => sendPrompt(message, generation)).catch((error: unknown) =>
+		log('send failed:', error instanceof Error ? error.message : String(error))
+	);
+}
+
+async function fetchHistory(): Promise<HistoryMessage[] | null> {
+	const { code, stdout } = await runCli(
+		['history', '--thread', MUSE_THREAD, '--limit', String(HISTORY_LIMIT)],
+		30_000
+	);
+	if (code !== 0) {
+		log(`muse-cli history exited ${code}`);
+		return null;
+	}
+	try {
+		const parsed = JSON.parse(stdout) as unknown;
+		const list = Array.isArray(parsed)
+			? parsed
+			: parsed && typeof parsed === 'object' && Array.isArray((parsed as { messages?: unknown }).messages)
+				? ((parsed as { messages: unknown[] }).messages)
+				: null;
+		if (!list) {
+			log('muse-cli history response is malformed');
+			return null;
+		}
+		const messages: HistoryMessage[] = [];
+		for (const item of list) {
+			if (!item || typeof item !== 'object') continue;
+			const row = item as { seq?: unknown; text?: unknown; role?: unknown };
+			if (typeof row.seq !== 'number' || typeof row.text !== 'string') continue;
+			if (row.role !== undefined && row.role !== 'assistant') continue;
+			messages.push({ seq: row.seq, text: row.text });
+		}
+		return messages.sort((a, b) => a.seq - b.seq);
+	} catch {
+		log('muse-cli history response is not JSON');
+		return null;
+	}
+}
+
+async function watchReplies(): Promise<void> {
+	while (!stopping) {
+		try {
+			const state = wakeState;
+			if (state) {
+				const history = await fetchHistory();
+				if (history) {
+					if (state.reply_seq === null) {
+						// First start: baseline at the newest assistant message so
+						// side-chat history from before this service is not posted.
+						state.reply_seq = history.reduce((max, m) => Math.max(max, m.seq), 0);
+						saveState(state);
+						log(`reply baseline at assistant seq ${state.reply_seq}`);
+					} else {
+						for (const message of history) {
+							if (stopping || message.seq <= state.reply_seq) continue;
+							const generation = roomGeneration;
+							if (suppressNextReply && Date.now() <= suppressUntil) {
+								suppressNextReply = false;
+								sendsSinceReply = 0;
+								state.reply_seq = message.seq;
+								saveState(state);
+								log('reply of cleared room suppressed');
+								continue;
+							}
+							suppressNextReply = false;
+							const posted = await postReply(message.text, generation);
+							if (!posted) break;
+							sendsSinceReply = 0;
+							state.reply_seq = message.seq;
+							saveState(state);
+						}
+					}
+				}
+			}
+		} catch (error: unknown) {
+			log('reply watcher error:', error instanceof Error ? error.message : String(error));
+		}
+		await new Promise((resolve) => setTimeout(resolve, REPLY_POLL_MS));
 	}
 }
 
@@ -377,14 +466,17 @@ async function main(): Promise<void> {
 	const roomId = await findRoomId(token);
 	ROOM_ID = roomId;
 	const state = loadState();
+	wakeState = state;
 	if (state.room_id !== roomId) {
 		// First start for this room: treat the current room history as the baseline so
 		// old messages do not wake Muse. Later reconnects reuse the saved cursor.
 		state.room_id = roomId;
+		state.reply_seq = null;
 		state.last_id = await fetchLatestMessageId(roomId, token);
 		saveState(state);
 		log(`new state for #${ROOM_SLUG}: baseline at id ${state.last_id}`);
 	}
+	void watchReplies();
 	let retryDelay = 1000;
 	while (!stopping) {
 		try {
@@ -402,8 +494,11 @@ async function main(): Promise<void> {
 					state.last_id = 0;
 					saveState(state);
 					roomGeneration += 1;
-					queued = [];
-					if (activeChild) activeChild.kill('SIGTERM');
+					if (sendsSinceReply > 0 || sendsInFlight > 0) {
+						suppressNextReply = true;
+						suppressUntil = Date.now() + CLEAR_SUPPRESS_MS;
+					}
+					for (const child of activeChildren) child.kill('SIGTERM');
 					log('room cleared; cursor reset');
 				}
 			);
@@ -422,7 +517,7 @@ async function main(): Promise<void> {
 function requestStop(): void {
 	stopping = true;
 	activeController?.abort();
-	if (activeChild) activeChild.kill('SIGTERM');
+	for (const child of activeChildren) child.kill('SIGTERM');
 }
 process.on('SIGTERM', requestStop);
 process.on('SIGINT', requestStop);
