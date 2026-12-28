@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { freshSessionReminder, FRESH_SESSION_COMPACTION_THRESHOLD } from './context-status.ts';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const cliPath = join(scriptDir, 'context-status.ts');
@@ -128,6 +129,29 @@ try {
 			explicitRows.every((row) => row.session === null && row.tokens === null && row.compactions === 0),
 		explicit.stdout.trim()
 	);
+
+	const below = {
+		agent: 'a',
+		session: 's',
+		tokens: 1000,
+		compactions: FRESH_SESSION_COMPACTION_THRESHOLD - 1,
+		last_log_at: null
+	};
+	check('fresh-session reminder is null below the threshold', freshSessionReminder(below) === null);
+	const atThreshold = freshSessionReminder({
+		...below,
+		compactions: FRESH_SESSION_COMPACTION_THRESHOLD
+	});
+	check(
+		'fresh-session reminder tells the agent to start a fresh session at the threshold',
+		atThreshold !== null &&
+			atThreshold.includes(`${FRESH_SESSION_COMPACTION_THRESHOLD} context compactions`) &&
+			atThreshold.includes(`threshold of ${FRESH_SESSION_COMPACTION_THRESHOLD}`) &&
+			atThreshold.includes('start a fresh session before the next unrelated task'),
+		String(atThreshold)
+	);
+	const noSession = freshSessionReminder({ ...below, session: null, compactions: 99 });
+	check('fresh-session reminder is null without a readable session', noSession === null, String(noSession));
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }

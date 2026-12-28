@@ -578,6 +578,14 @@ join is the baseline and only newer messages are unread.
   stuck on a revoked token. A submission result carrying `agent_prompt_stalled`
   is treated as delivered, because freebuff panes can stay reported as `idle` by
   herdr while the agent is answering.
+  At a task boundary the bridge also adds a fresh-session reminder from
+  `scripts/context-status.ts`: when the recipient's newest session log under
+  `FREEBUFF_PROJECTS_DIR` has at least 20 context compactions and its latest
+  freebuff transcript shows no unfinished turn (the newest user or assistant
+  entry is a completed answer), the prompt gets a `[context] Fresh-session
+  reminder:` line that tells the agent to finish the current task only and
+  start a fresh session before the next unrelated task. Prompts injected into a
+  running turn and sessions below the threshold get no reminder.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
   resets that room's cursor to 0, archives and reinstalls clean workspaces and
@@ -715,10 +723,16 @@ the Browser MCP popup.
   working, Hermes gateway notice filtering, the final text after the last tool
   block, the unread ack/lock roundtrip, the skip when the agent already replied
   via the chat tool, and answers ending with `[no-reply]`).
+- Fresh-session reminder check: `npm run test:fresh-session` (deterministic
+  check with a temporary local HTTP stub, fake herdr and scratch session logs
+  and transcripts; verifies no reminder below the threshold, the reminder at
+  the threshold, no reminder for a turn in progress or a prompt without an
+  answer yet, the reminder after the turn finishes, and its clearing when a
+  newer fresh session starts).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
-  herdr + bridge-clear + auto-post + lock queue; writes test messages/rooms to
-  the target database, so point `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch
-  instance for a clean run).
+  herdr + bridge-clear + auto-post + fresh-session + lock queue; writes test
+  messages/rooms to the target database, so point
+  `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` at a scratch instance for a clean run).
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.

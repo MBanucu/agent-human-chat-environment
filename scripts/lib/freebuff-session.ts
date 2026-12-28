@@ -141,6 +141,26 @@ function promptMatchCount(messages: JsonRecord[], promptHeader: string): number 
 }
 
 /**
+ * True when the agent's latest Freebuff transcript ends in an unfinished turn:
+ * the newest user or assistant entry is a prompt with no assistant answer yet,
+ * or an assistant entry without isComplete. The bridge uses this to tell a
+ * task boundary from a message injected mid-turn.
+ */
+export function freebuffTurnInProgress(agentName: string): boolean {
+	const sessionDir = findFreebuffChatDir(agentName, null);
+	if (!sessionDir) return false;
+	const messages = readSessionMessages(sessionDir);
+	if (!messages) return false;
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const message = messages[index];
+		if (!message) continue;
+		if (message.variant === 'user') return true;
+		if (message.variant === 'ai') return message.isComplete !== true;
+	}
+	return false;
+}
+
+/**
  * Capture the transcript state at acceptance time: the latest session
  * directory and how many matching prompt headers it already contains. Room
  * clear resets message ids, so an old transcript can contain the same
