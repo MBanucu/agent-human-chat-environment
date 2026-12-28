@@ -622,6 +622,7 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 					settled &&
 					pending !== undefined &&
 					pending.roomId === job.roomId &&
+					pending.roomClearedAt === job.roomClearedAt &&
 					pending.afterMessageId === job.afterMessageId
 				) {
 					pendingAutoPosts.delete(name);

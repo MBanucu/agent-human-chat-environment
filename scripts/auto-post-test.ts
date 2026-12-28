@@ -104,6 +104,8 @@ let nextMessageId = 1;
 let lockCalls = 0;
 let ackCalls = 0;
 let autoPostMessages = 0;
+let heldLockBody: string | null = null;
+let heldLockGate: Promise<void> | null = null;
 
 const chatMessages: unknown[] = [
 	{
@@ -222,13 +224,16 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 		request.on('data', (chunk: Buffer) => {
 			body += chunk.toString('utf8');
 		});
-		request.on('end', () => {
+		request.on('end', async () => {
 			const parsed: unknown = JSON.parse(body || '{}');
 			const text =
 				parsed && typeof parsed === 'object' && 'body' in parsed ? parsed.body : undefined;
 			if (typeof text !== 'string' || !text.trim() || text.length > 8000) {
 				sendJson(response, 400, { error: 'body must be 1-8000 characters' });
 				return;
+			}
+			if (heldLockBody !== null && text === heldLockBody && heldLockGate) {
+				await heldLockGate;
 			}
 			const unread = messages.filter((message) => unreadByAgent.has(message.id));
 			if (unread.length > 0) {
@@ -793,6 +798,181 @@ try {
 		'bridge clears the pending auto-post job after posting the answer',
 		pendingAfterRestart === null,
 		JSON.stringify(pendingAfterRestart)
+	);
+
+	// Regression: message ids reset after a room clear. An old-epoch job that
+	// settles after the clear must not delete a new-epoch pending job that has
+	// the same roomId and afterMessageId.
+	// First clear so the old epoch's message also gets id 1.
+	const clearsBeforeFirst = (stdout.match(/room #general cleared/g) ?? []).length;
+	room.cleared_at = new Date().toISOString();
+	messages.length = 0;
+	unreadByAgent.clear();
+	nextMessageId = 1;
+	const firstClearSeen = await waitFor(
+		() => (stdout.match(/room #general cleared/g) ?? []).length > clearsBeforeFirst,
+		5000,
+		'first room clear before the old epoch'
+	);
+	const confirmationsForOneBeforeOld = (
+		stdout.match(/prompt confirmed for freebuff-1 with message id 1\b/g) ?? []
+	).length;
+	const oldEpochMessage = addMessage('michael', 'Old epoch question');
+	const oldEpochPromptSeen = await waitFor(
+		() => promptBlocks().some((block) => block.includes(oldEpochMessage.body)),
+		5000,
+		'old epoch prompt block'
+	);
+	if (oldEpochPromptSeen) echoObservedPrompts();
+	const oldEpochConfirmed = await waitFor(
+		() =>
+			(stdout.match(/prompt confirmed for freebuff-1 with message id 1\b/g) ?? []).length >
+			confirmationsForOneBeforeOld,
+		5000,
+		'old epoch prompt confirmation'
+	);
+	check(
+		'old epoch prompt for message id 1 is confirmed before the second room clear',
+		firstClearSeen && oldEpochMessage.id === 1 && oldEpochPromptSeen && oldEpochConfirmed
+	);
+
+	// Hold the old-epoch job inside its intermediate auto-post HTTP call while
+	// the room is cleared and the new epoch's message reuses id 1.
+	let releaseHeldLock: (() => void) | null = null;
+	heldLockGate = new Promise<void>((resolve) => {
+		releaseHeldLock = resolve;
+	});
+	heldLockBody = 'Old epoch intermediate';
+	const lockCallsBeforeHeld = lockCalls;
+	chatMessages.push({
+		id: 'ai-old-epoch',
+		variant: 'ai',
+		content: '',
+		isComplete: false,
+		blocks: [
+			{ type: 'text', textType: 'text', content: 'Old epoch intermediate' },
+			{ type: 'tool', content: '' }
+		]
+	});
+	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
+	const oldEpochHeld = await waitFor(
+		() => lockCalls > lockCallsBeforeHeld,
+		5000,
+		'old epoch job held in an intermediate post'
+	);
+
+	const clearsBeforeSecond = (stdout.match(/room #general cleared/g) ?? []).length;
+	const clearTimestamp = new Date().toISOString();
+	room.cleared_at = clearTimestamp;
+	messages.length = 0;
+	unreadByAgent.clear();
+	nextMessageId = 1;
+	const clearedSeen = await waitFor(
+		() => (stdout.match(/room #general cleared/g) ?? []).length > clearsBeforeSecond,
+		5000,
+		'second room clear handled by the bridge'
+	);
+	const newEpochPromptsBefore = promptBlocks().length;
+	const confirmationsForOneBefore = (
+		stdout.match(/prompt confirmed for freebuff-1 with message id 1\b/g) ?? []
+	).length;
+	const newEpochMessage = addMessage('michael', 'New epoch question');
+	const newEpochPromptSeen = await waitFor(
+		() =>
+			promptBlocks()
+				.slice(newEpochPromptsBefore)
+				.some((block) => block.includes(newEpochMessage.body)),
+		5000,
+		'new epoch prompt block'
+	);
+	if (newEpochPromptSeen) echoObservedPrompts();
+	const newEpochConfirmed = await waitFor(
+		() =>
+			(stdout.match(/prompt confirmed for freebuff-1 with message id 1\b/g) ?? []).length >
+			confirmationsForOneBefore,
+		5000,
+		'new epoch prompt confirmed with reused id 1'
+	);
+	let newEpochPending: unknown = null;
+	try {
+		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+			pendingAutoPosts?: Record<string, unknown>;
+		};
+		newEpochPending = persisted.pendingAutoPosts?.[agentName] ?? null;
+	} catch {
+		newEpochPending = null;
+	}
+	check(
+		'new epoch pending job for reused id 1 is stored while the old epoch job is still running',
+		oldEpochHeld &&
+			clearedSeen &&
+			newEpochMessage.id === 1 &&
+			newEpochPromptSeen &&
+			newEpochConfirmed &&
+			newEpochPending !== null &&
+			typeof newEpochPending === 'object' &&
+			(newEpochPending as { afterMessageId?: unknown }).afterMessageId === 1 &&
+			(newEpochPending as { roomClearedAt?: unknown }).roomClearedAt === clearTimestamp,
+		JSON.stringify(newEpochPending)
+	);
+
+	// Let the old-epoch job finish; it sees the clear and settles true. The
+	// newer pending job must stay in state because its roomClearedAt differs.
+	releaseHeldLock?.();
+	heldLockBody = null;
+	heldLockGate = null;
+	const oldEpochSettled = await waitFor(
+		() => stdout.includes(`skipped auto-post for ${agentName} in #general: room was cleared`),
+		5000,
+		'old epoch job settled after room clear'
+	);
+	await sleep(300);
+	let newEpochPendingAfterOldSettles: unknown = null;
+	try {
+		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+			pendingAutoPosts?: Record<string, unknown>;
+		};
+		newEpochPendingAfterOldSettles = persisted.pendingAutoPosts?.[agentName] ?? null;
+	} catch {
+		newEpochPendingAfterOldSettles = null;
+	}
+	check(
+		'old epoch job settling after a clear does not delete the new epoch pending job with the same message id',
+		oldEpochSettled &&
+			newEpochPendingAfterOldSettles !== null &&
+			typeof newEpochPendingAfterOldSettles === 'object' &&
+			(newEpochPendingAfterOldSettles as { roomClearedAt?: unknown }).roomClearedAt ===
+				clearTimestamp,
+		JSON.stringify(newEpochPendingAfterOldSettles)
+	);
+
+	// Stop the bridge, finish the new-epoch turn while it is down, restart it,
+	// and check that the new-epoch answer is posted from the surviving job.
+	await stopBridge(child);
+	child = null;
+	writeAssistantMessage('ai-new-epoch-answer', [
+		{ type: 'text', textType: 'text', content: 'New epoch answer after clear' }
+	]);
+	const startsBeforeClearRestart = (stdout.match(/bridge started/g) ?? []).length;
+	child = startBridge();
+	const restartedAfterClear = await waitFor(
+		() => (stdout.match(/bridge started/g) ?? []).length > startsBeforeClearRestart,
+		10000,
+		'bridge restart after clear'
+	);
+	const newEpochPosted = await waitFor(
+		() =>
+			messages.some(
+				(message) =>
+					message.author.username === agentName && message.body === 'New epoch answer after clear'
+			),
+		8000,
+		'auto-posted new epoch answer after clear'
+	);
+	check(
+		'bridge still auto-posts the new epoch answer after the old epoch job settles',
+		restartedAfterClear && newEpochPosted,
+		JSON.stringify(messages.map((message) => message.body))
 	);
 
 	const output = `${stdout}\n${stderr}`;
