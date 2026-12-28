@@ -393,6 +393,12 @@ try {
 	addMessage('michael', 'Please answer automatically');
 	const prompted = await waitForPrompts(1, 'first prompt');
 	check('bridge prompts the agent for the new room message', prompted, promptLines().join('; '));
+	const firstPrompt = promptBlocks()[0] ?? '';
+	check(
+		'bridge prompt names the recipient agent',
+		firstPrompt.includes(`You are @${agentName} in this chat room. Act and reply as @${agentName}.`),
+		firstPrompt.slice(0, 160)
+	);
 
 	chatMessages.push({
 		id: 'ai-new-1',
