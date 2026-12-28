@@ -42,6 +42,10 @@ const MUSE_WAIT_SECONDS = positiveInt(process.env.MUSE_WAKE_WAIT, 2);
 const MUSE_WAIT = String(MUSE_WAIT_SECONDS);
 const SEND_TIMEOUT_MS = MUSE_WAIT_SECONDS * 1000 + 30_000;
 const REPLY_POLL_MS = Math.max(100, positiveInt(process.env.MUSE_WAKE_POLL_MS, 2000));
+// History can expose an assistant message while it is still streaming (a
+// NO_REPLY was observed as "NO" and "NO_RE"), so a reply is only posted once
+// its text has been unchanged for this long, or a newer message follows it.
+const REPLY_STABLE_MS = Math.max(0, positiveInt(process.env.MUSE_WAKE_STABLE_MS, 1500));
 const HISTORY_LIMIT = 50;
 
 function positiveInt(value: string | undefined, fallback: number): number {
@@ -246,6 +250,7 @@ let suppressNextReply = false;
 let suppressUntil = 0;
 const CLEAR_SUPPRESS_MS = 60_000;
 let wakeState: WakeState | null = null;
+let pendingReply: { seq: number; text: string; since: number } | null = null;
 
 function runCli(args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
 	return new Promise((resolve) => {
@@ -373,8 +378,18 @@ async function watchReplies(): Promise<void> {
 						saveState(state);
 						log(`reply baseline at assistant seq ${state.reply_seq}`);
 					} else {
-						for (const message of history) {
+						for (let index = 0; index < history.length; index++) {
+							const message = history[index];
 							if (stopping || message.seq <= state.reply_seq) continue;
+							const followedByNewer = index < history.length - 1;
+							if (!followedByNewer) {
+								if (!pendingReply || pendingReply.seq !== message.seq || pendingReply.text !== message.text) {
+									pendingReply = { seq: message.seq, text: message.text, since: Date.now() };
+									break;
+								}
+								if (Date.now() - pendingReply.since < REPLY_STABLE_MS) break;
+							}
+							pendingReply = null;
 							const generation = roomGeneration;
 							if (suppressNextReply && Date.now() <= suppressUntil) {
 								suppressNextReply = false;
