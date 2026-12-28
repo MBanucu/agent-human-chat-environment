@@ -1,20 +1,28 @@
 #!/usr/bin/env node
 // Deterministic checks for automatic recovery of released Freebuff sessions.
-// Uses only scratch directories and an in-memory herdr/outbox host.
+// Uses only scratch directories and an in-memory herdr host.
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+	DEFAULT_RECOVERY_OPTIONS,
 	RecoveryManager,
 	buildRecoveryHandover,
+	isRecoveryHandoverStale,
 	loadRecoverySignals,
+	loadRecoveryRecords,
+	parseFooterModel,
 	parseRecoveryAgents,
 	recoveryBackoffMs,
+	signalIsStale,
 	type HerdrRecoveryAgent,
+	type RecoveryFreshSession,
 	type RecoveryHost,
 	type RecoveryPendingEntry,
-	type RecoveryRunResult
+	type RecoveryRunResult,
+	type RecoverySignal
 } from './lib/session-recovery.ts';
+import { sleep } from './lib/common.ts';
 
 let failed = false;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -22,295 +30,477 @@ function check(name: string, ok: boolean, detail = ''): void {
 	if (!ok) failed = true;
 }
 
-type FakeState = {
-	agents: Array<HerdrRecoveryAgent & { cwd: string }>;
-	nextTab: number;
-	nextPane: number;
+function signal(overrides: Partial<RecoverySignal> = {}): RecoverySignal {
+	return {
+		version: 1,
+		paneId: 'pane-a',
+		kind: 'released',
+		event: 'released_session',
+		sessionId: 'old-session',
+		model: 'm-1',
+		cwd: '/ws/freebuff-1',
+		seq: 2,
+		updatedAt: new Date().toISOString(),
+		...overrides
+	};
+}
+function writeSignal(dir: string, value: RecoverySignal): string {
+	const safe = value.paneId.replace(/[^A-Za-z0-9_-]/g, '_');
+	const path = join(dir, `${safe}.json`);
+	writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+	return path;
+}
+
+type HostState = {
+	calls: Array<{ command: string; args: string[] }>;
+	agents: HerdrRecoveryAgent[];
+	tabs: Record<string, { workspaceId: string; cwd: string }>;
+	next: number;
 	pending: RecoveryPendingEntry[];
-	calls: string[][];
-	resets: number;
+	lastDelivered: number | null;
+	lastRoom: { roomId: string; roomSlug: string } | null;
+	freshSession: RecoveryFreshSession | null;
+	freshModel: string | null;
+	freshModelOverride: string | null;
+	footer: string | null;
+	identityOk: boolean;
+	failPaneClose: boolean;
+	failStart: boolean;
+	failPrompt: boolean;
+	freshWorkspace: string | null;
+	freshCwd: string | null;
+	freshRuns: number;
+	resets: Array<{ name: string; cutoff: number | null; ids: number[] }>;
+	notices: string[];
 	alerts: string[];
 	logs: string[];
-	now: number;
-	failClose: boolean;
-	lastDelivered: Map<string, number>;
+	onPrompt?: () => void;
 };
 
-function makeHost(state: FakeState): RecoveryHost {
-	let createdTab = '';
-	let createdPane = '';
+function createState(pending: RecoveryPendingEntry[] = []): HostState {
 	return {
-		async runHerdr(args: string[]): Promise<RecoveryRunResult> {
-			state.calls.push(args);
-			const [group, action] = args;
-			if (group === 'agent' && action === 'list') {
-				return {
-					ok: true,
-					stdout: JSON.stringify({
-						ok: true,
-						result: {
-							agents: state.agents.map((agent) => ({
-								name: agent.name,
-								agent: 'freebuff',
-								agent_status: 'running',
-								tab_id: agent.tabId,
-								pane_id: agent.paneId,
-								cwd: agent.cwd,
-								agent_session: agent.sessionId
-							}))
-						}
-					}),
-					stderr: '',
-					error: null
-				};
+		calls: [],
+		agents: [
+			{
+				name: 'freebuff-1',
+				paneId: 'pane-a',
+				tabId: 'tab-a',
+				workspaceId: 'wK',
+				sessionId: 'old-session',
+				cwd: '/ws/freebuff-1'
 			}
-			if (group === 'pane' && action === 'close') {
-				if (state.failClose) return { ok: false, stdout: '', stderr: 'close failed', error: 'close failed' };
-				state.agents = state.agents.filter((agent) => agent.paneId !== args[2]);
-				return { ok: true, stdout: '{"ok":true}', stderr: '', error: null };
-			}
-			if (group === 'tab' && action === 'close') {
-				if (state.failClose) return { ok: false, stdout: '', stderr: 'close failed', error: 'close failed' };
-				state.agents = state.agents.filter((agent) => agent.tabId !== args[2]);
-				return { ok: true, stdout: '{"ok":true}', stderr: '', error: null };
-			}
-			if (group === 'tab' && action === 'create') {
-				if (state.failClose) return { ok: false, stdout: '', stderr: 'create failed', error: 'create failed' };
-				createdTab = `tab-${state.nextTab++}`;
-				createdPane = `pane-${state.nextPane++}`;
-				return {
-					ok: true,
-					stdout: JSON.stringify({
-						ok: true,
-						result: { tab: { tab_id: createdTab, root_pane: { pane_id: createdPane } } }
-					}),
-					stderr: '',
-					error: null
-				};
-			}
-			if (group === 'agent' && action === 'start') {
-				const name = args[2] ?? '';
-				const paneIndex = args.indexOf('--pane');
-				const paneId = paneIndex >= 0 ? (args[paneIndex + 1] ?? '') : createdPane;
-				state.agents.push({
-					name,
-					paneId,
-					tabId: createdTab,
-					sessionId: `session-new-${state.nextPane}`,
-					cwd: '/work/agent1'
-				});
-				return { ok: true, stdout: '{"ok":true}', stderr: '', error: null };
-			}
-			if (group === 'agent' && action === 'prompt') {
-				return { ok: true, stdout: '{"ok":true}', stderr: '', error: null };
-			}
-			return { ok: false, stdout: '', stderr: 'unexpected command', error: 'unexpected command' };
-		},
+		],
+		tabs: { 'tab-a': { workspaceId: 'wK', cwd: '/ws/freebuff-1' } },
+		next: 1,
+		pending,
+		lastDelivered: 1,
+		lastRoom: { roomId: 'room-1', roomSlug: 'general' },
+		freshSession: null,
+		freshModel: null,
+		freshModelOverride: null,
+		footer: null,
+		identityOk: true,
+		failPaneClose: false,
+		failStart: false,
+		failPrompt: false,
+		freshWorkspace: null,
+		freshCwd: null,
+		freshRuns: 0,
+		resets: [],
+		notices: [],
+		alerts: [],
+		logs: []
+	};
+}
+
+function createHost(state: HostState): RecoveryHost {
+	const ok = (stdout: string): RecoveryRunResult => ({ ok: true, stdout, stderr: '', error: null });
+	const fail = (error: string): RecoveryRunResult => ({ ok: false, stdout: '', stderr: error, error });
+	const runHerdr = async (args: string[]): Promise<RecoveryRunResult> => {
+		state.calls.push({ command: args.slice(0, 2).join(' '), args });
+		if (args[0] === 'agent' && args[1] === 'list') {
+			return ok(JSON.stringify({ ok: true, result: { agents: state.agents } }));
+		}
+		if (args[0] === 'pane' && args[1] === 'close') {
+			if (state.failPaneClose) return fail('pane close failed');
+			const paneId = args[2] ?? '';
+			state.agents = state.agents.filter((agent) => agent.paneId !== paneId);
+			return ok('{"ok":true}');
+		}
+		if (args[0] === 'tab' && args[1] === 'close') return fail('tab close must not be used');
+		if (args[0] === 'tab' && args[1] === 'create') {
+			const workspaceId = args[args.indexOf('--workspace') + 1] ?? '';
+			const cwd = args[args.indexOf('--cwd') + 1] ?? '';
+			const id = state.next++;
+			const tabId = `tab-${id}`;
+			const paneId = `pane-${id}`;
+			state.tabs[tabId] = { workspaceId, cwd };
+			return ok(
+				JSON.stringify({ ok: true, result: { tab: { tab_id: tabId }, root_pane: { pane_id: paneId } } })
+			);
+		}
+		if (args[0] === 'agent' && args[1] === 'start') {
+			if (state.failStart) return fail('start failed');
+			const name = args[2] ?? '';
+			const paneId = args[args.indexOf('--pane') + 1] ?? '';
+			const dash = args.indexOf('--');
+			const model = dash >= 0 ? args[args.indexOf('--model', dash) + 1] ?? null : null;
+			const tabEntry = Object.entries(state.tabs).find(([tabId]) => {
+				const index = Number(tabId.replace('tab-', ''));
+				return `pane-${index}` === paneId;
+			});
+			state.agents = state.agents.filter((agent) => agent.paneId !== paneId && agent.name !== name);
+			state.agents.push({
+				name,
+				paneId,
+				tabId: tabEntry?.[0] ?? '',
+				workspaceId: state.freshWorkspace ?? tabEntry?.[1].workspaceId ?? null,
+				sessionId: 'fresh-session',
+				cwd: state.freshCwd ?? tabEntry?.[1].cwd ?? null
+			});
+			state.freshModel = model;
+			return ok('{"ok":true}');
+		}
+		if (args[0] === 'agent' && args[1] === 'read') {
+			const line = state.footer ?? ` DeepSeek ${state.freshModel ?? 'model'} • High · /model to change · Chat: New chat`;
+			return ok(`${line}\n`);
+		}
+		if (args[0] === 'agent' && args[1] === 'prompt') {
+			state.onPrompt?.();
+			if (state.failPrompt) return fail('prompt failed');
+			return ok('{"ok":true}');
+		}
+		return fail(`unexpected herdr args: ${args.join(' ')}`);
+	};
+	return {
+		runHerdr,
 		pendingFor: (name) => (name === 'freebuff-1' ? [...state.pending] : []),
-		resetPendingFor: () => {
-			state.resets += 1;
+		resetPendingFor: (name, cutoff) => {
+			const ids = state.pending.map((entry) => entry.messageId);
+			state.resets.push({ name, cutoff, ids });
+			state.pending = state.pending.filter(
+				(entry) => cutoff === null || entry.messageId > cutoff
+			);
 		},
-		lastDeliveredMessageId: (name) => state.lastDelivered.get(name) ?? null,
+		lastDeliveredMessageId: () => state.lastDelivered,
+		lastRoom: () => state.lastRoom,
+		freshSessionFor: (name) => {
+			if (name !== 'freebuff-1') return { sessionId: null, model: null, runs: 0 };
+			return (
+				state.freshSession ?? {
+					sessionId: 'fresh-session',
+					model: state.freshModelOverride ?? state.freshModel,
+					runs: state.freshRuns
+				}
+			);
+		},
+		verifyIdentity: async (name) => ({
+			ok: state.identityOk && name === 'freebuff-1',
+			detail: state.identityOk ? '@freebuff-1' : 'token belongs to @other'
+		}),
+		postNotice: async (text) => {
+			state.notices.push(text);
+		},
 		postAlert: async (_name, text) => {
 			state.alerts.push(text);
 		},
 		saveState: () => {},
-		log: (line) => state.logs.push(line),
-		sleep: async () => {},
-		now: () => state.now
+		log: (line) => {
+			state.logs.push(line);
+		},
+		sleep: (ms) => sleep(Math.min(ms, 2)),
+		now: () => Date.now()
 	};
 }
 
-function makeState(): FakeState {
-	return {
-		agents: [
-			{
-				name: 'freebuff-1',
-				paneId: 'pane-1',
-				tabId: 'tab-1',
-				sessionId: 'old-session',
-				cwd: '/work/agent1'
-			}
-		],
-		nextTab: 2,
-		nextPane: 2,
-		pending: [
-			{ messageId: 41, roomId: 'room-1', roomSlug: 'general', roomClearedAt: null },
-			{ messageId: 42, roomId: 'room-1', roomSlug: 'general', roomClearedAt: null }
-		],
-		calls: [],
-	resets: 0,
-		alerts: [],
-		logs: [],
-		now: 1_000_000,
-		failClose: false,
-		lastDelivered: new Map([['freebuff-1', 40]])
-	};
+function managerFor(
+	state: HostState,
+	dir: string,
+	overrides: Partial<ConstructorParameters<typeof RecoveryManager>[1]> = {}
+): RecoveryManager {
+	return new RecoveryManager(createHost(state), {
+		...DEFAULT_RECOVERY_OPTIONS,
+		signalsDir: dir,
+		backoffBaseMs: 1,
+		backoffMaxMs: 1,
+		oldPaneGoneTimeoutMs: 50,
+		verifyTimeoutMs: 40,
+		pollMs: 1,
+		...overrides
+	});
 }
 
-function writeSignal(dir: string, paneId: string, kind: string, seq = 2): string {
-	const safe = paneId.replace(/[^A-Za-z0-9_-]/g, '_');
-	const path = join(dir, `${safe}.json`);
+function pending(id: number, roomId = 'room-1', roomSlug = 'general'): RecoveryPendingEntry {
+	return { messageId: id, roomId, roomSlug, roomClearedAt: null };
+}
+
+console.log('— pure helpers');
+const dir = mkdtempSync(join(tmpdir(), 'recovery-test-'));
+try {
+	writeFileSync(join(dir, 'bad.json'), '{broken', { mode: 0o600 });
+	writeSignal(dir, signal({ seq: 9, kind: 'expired', event: 'session_expired' }));
 	writeFileSync(
-		path,
-		JSON.stringify({
-			version: 1,
-			paneId,
-			kind,
-			event: kind === 'released' ? 'released_session' : kind === 'expired' ? 'session_expired' : 'session_superseded',
-			sessionId: 'old-session',
-			model: 'model-1',
-			cwd: '/work/agent1',
-			seq,
-			updatedAt: new Date(1_000_000).toISOString()
-		}),
+		join(dir, 'unknown.json'),
+		JSON.stringify({ ...signal(), kind: 'nonsense' }),
 		{ mode: 0o600 }
 	);
-	return path;
-}
+	const loaded = loadRecoverySignals(dir);
+	check('malformed and unknown signals are ignored', loaded.length === 1 && loaded[0].seq === 9);
+	check(
+		'stale signals are rejected by age and session identity',
+		signalIsStale(
+			signal({ updatedAt: new Date(Date.now() - 120000).toISOString() }),
+			Date.now(),
+			60000,
+			null
+		) === 'signal is older than the recovery window' &&
+			signalIsStale(signal(), Date.now(), 60000, {
+				name: 'x',
+				paneId: 'pane-a',
+				tabId: null,
+				workspaceId: null,
+				sessionId: 'other-session',
+				cwd: null
+			}) === 'agent session no longer matches the signal session'
+	);
+	check(
+		'backoff doubles and caps',
+		recoveryBackoffMs(1, 100, 350) === 100 &&
+			recoveryBackoffMs(2, 100, 350) === 200 &&
+			recoveryBackoffMs(3, 100, 350) === 350
+	);
+	const parsedAgents = parseRecoveryAgents(
+		JSON.stringify({ result: { agents: [{ name: 'a', pane_id: 'p', workspace_id: 'wK', cwd: '/w' }] } })
+	);
+	check(
+		'agent list parsing keeps workspace id',
+		parsedAgents?.[0]?.workspaceId === 'wK' && parsedAgents?.[0]?.cwd === '/w'
+	);
+	check('footer parses the displayed model', parseFooterModel(' DeepSeek V4 • High · /model to change') === 'DeepSeek V4');
 
-function options(signalsDir: string, overrides: Record<string, unknown> = {}) {
-	return {
-		signalsDir,
-		maxAttempts: 3,
-		backoffBaseMs: 1000,
-		backoffMaxMs: 4000,
-		oldPaneGoneTimeoutMs: 50,
-		verifyTimeoutMs: 50,
-		pollMs: 1,
-		herdrTimeoutMs: 1000,
-		startTimeoutMs: 1000,
-		promptTimeoutMs: 1000,
-		closeTimeoutMs: 1000,
-		...overrides
+	const snapA = {
+		lastDeliveredMessageId: 4,
+		lastRoom: { roomId: 'r1', roomSlug: 'general' },
+		pending: [pending(5)],
+		queueCutoff: 5
 	};
-}
+	check(
+		'handover staleness checks last delivered, queue cutoff and pending set',
+		!isRecoveryHandoverStale(snapA, { ...snapA, pending: [{ ...pending(5) }] }) &&
+			isRecoveryHandoverStale(snapA, { ...snapA, lastDeliveredMessageId: 6 }) &&
+			isRecoveryHandoverStale(snapA, { ...snapA, queueCutoff: 6 })
+	);
+	const emptyNote = buildRecoveryHandover({
+		name: 'freebuff-1', kind: 'released', at: '2026-01-01T00:00:00Z', paneId: 'pane-a',
+		oldSessionId: 'old', newPaneId: 'pane-b', workspaceId: 'wK', snapshot: snapA,
+		stale: false, replayIds: [], cwd: '/ws/freebuff-1'
+	});
+	check('empty queue note keeps persisted room and workspace', emptyNote.includes('Room: #general (r1)') && emptyNote.includes('herdr workspace wK') && emptyNote.includes('ids: none'));
+	const multiSnap = {
+		...snapA,
+		lastDeliveredMessageId: null,
+		lastRoom: null,
+		pending: [pending(2, 'r2', 'other'), pending(3, 'r3', 'third')],
+		queueCutoff: 3
+	};
+	const multiNote = buildRecoveryHandover({
+		name: 'freebuff-1', kind: 'released', at: '2026-01-01T00:00:00Z', paneId: 'pane-a',
+		oldSessionId: 'old', newPaneId: 'pane-b', workspaceId: 'wK', snapshot: multiSnap,
+		stale: true, replayIds: [2, 3], cwd: '/ws/freebuff-1'
+	});
+	check(
+		'multiple rooms, missing state and stale handover are called out',
+		multiNote.includes('Rooms with queued messages: #other (r2), #third (r3)') &&
+			multiNote.includes('Missing persisted state: last delivered id and last room') &&
+			multiNote.includes('Handover staleness:')
+	);
+	const records = loadRecoveryRecords({
+		'freebuff-1': {
+			key: 'pane-a:2:released', name: 'freebuff-1', kind: 'released', paneId: 'pane-a',
+			workspaceId: 'wK', sessionId: 'old', model: 'm-1', cwd: '/ws', attempts: 1,
+			nextAttemptAt: 0, alerted: false, noticePosted: false
+		}
+	});
+	check('persisted recovery records keep workspace and model', records.get('freebuff-1')?.workspaceId === 'wK' && records.get('freebuff-1')?.model === 'm-1');
 
-// 1. Contract helpers.
-const parsed = loadRecoverySignals(join(tmpdir(), 'does-not-exist-recovery-dir'));
-check('missing recovery directory yields no signals and no error', parsed.length === 0);
-const helperDir = mkdtempSync(join(tmpdir(), 'recovery-helpers-'));
-writeSignal(helperDir, 'pane-A:1', 'released');
-writeFileSync(join(helperDir, 'bad.json'), '{"version":2,"paneId":"pane-1","kind":"released"}');
-writeFileSync(join(helperDir, 'broken.json'), '{');
-check('signal loader reads v1 files and ignores invalid or unknown ones', loadRecoverySignals(helperDir).length === 1);
-check('backoff doubles and caps', recoveryBackoffMs(1, 1000, 4000) === 1000 && recoveryBackoffMs(3, 1000, 4000) === 4000);
-const parsedAgents = parseRecoveryAgents(
-	JSON.stringify({ ok: true, result: { agents: [{ name: 'a', pane_id: 'p', tab_id: 't', cwd: '/w' }] } })
-);
-check('herdr agent list maps pane and tab ids', parsedAgents?.[0]?.paneId === 'p' && parsedAgents[0].tabId === 't');
-const note = buildRecoveryHandover({
-	name: 'freebuff-1',
-	kind: 'superseded',
-	at: '2026-12-28T13:00:00.000Z',
-	paneId: 'pane-1',
-	oldSessionId: 'old',
-	newPaneId: 'pane-2',
-	roomId: 'room-1',
-	roomSlug: 'general',
-	lastDeliveredMessageId: 40,
-	pending: [{ messageId: 41, roomId: 'room-1', roomSlug: 'general', roomClearedAt: null }],
-	cwd: '/work/agent1'
-});
-check(
-	'handover names agent, kind, room, last delivered id and queued ids',
-	note.includes('HANDOVER for @freebuff-1') &&
-		note.includes('Automatic recovery: superseded') &&
-		note.includes('#general (room-1)') &&
-		note.includes('last delivered message id: 40') &&
-		note.includes('ids: 41')
-);
-rmSync(helperDir, { recursive: true, force: true });
+	console.log('— success path');
+	for (const kind of ['released', 'expired', 'superseded'] as const) {
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-case-'));
+		try {
+			const state = createState([pending(2), pending(3)]);
+			const path = writeSignal(caseDir, signal({ kind }));
+			const manager = managerFor(state, caseDir);
+			await manager.poll();
+			await manager.waitForIdle();
+			const args = state.calls.flatMap((entry) => [entry.args.join(' ')]);
+			check(
+				`${kind}: closes only the old pane and creates a tab in the preserved workspace`,
+				args.includes('pane close pane-a') &&
+					!args.some((line) => line.startsWith('tab close ')) &&
+					args.some((line) => line.startsWith('tab create --workspace wK --cwd /ws/freebuff-1 --label freebuff-1'))
+			);
+			check(
+				`${kind}: starts with the same required model`,
+				args.some((line) => line.startsWith('agent start freebuff-1 --kind freebuff --pane pane-1') && line.endsWith('-- --model m-1'))
+			);
+			check(
+				`${kind}: queue is reset once only after success with the delivered cutoff`,
+				state.resets.length === 1 &&
+					state.resets[0].cutoff === 1 &&
+					state.resets[0].ids.join(',') === '2,3'
+			);
+			const handover = args.find((line) => line.startsWith('agent prompt freebuff-1 HANDOVER for @freebuff-1'));
+			check(
+				`${kind}: handover lists preserved workspace and queued ids`,
+				!!handover && handover.includes('herdr workspace wK') && handover.includes('ids: 2, 3')
+			);
+			check(`${kind}: successful recovery removes the signal and record`, !existsSync(path) && !manager.isRecovering('freebuff-1'));
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
 
-// 2. Released, superseded and expired recoveries each rotate once and preserve the queue.
-for (const kind of ['released', 'expired', 'superseded'] as const) {
-	const dir = mkdtempSync(join(tmpdir(), `recovery-${kind}-`));
-	const state = makeState();
-	const host = makeHost(state);
-	const manager = new RecoveryManager(host, options(dir));
-	const signalPath = writeSignal(dir, 'pane-1', kind);
-	await manager.poll();
-	const startArgs = state.calls.find((args) => args[0] === 'agent' && args[1] === 'start');
-	const promptArgs = state.calls.find((args) => args[0] === 'agent' && args[1] === 'prompt');
-	const closeArgs = state.calls.find((args) => args[0] === 'pane' && args[1] === 'close');
-	check(`${kind}: closes only the released pane`, closeArgs?.[2] === 'pane-1' && !state.calls.some((args) => args[0] === 'pane' && args[1] === 'close' && args[2] !== 'pane-1'));
-	check(
-		`${kind}: creates a fresh tab and starts the same agent with the same model`,
-		state.calls.some((args) => args[0] === 'tab' && args[1] === 'create' && args.includes('/work/agent1')) &&
-			startArgs?.[2] === 'freebuff-1' &&
-			startArgs.includes('--pane') &&
-			startArgs.includes('pane-2') &&
-			startArgs.includes('--model') &&
-			startArgs.includes('model-1')
-	);
-	check(
-		`${kind}: sends one handover note before replay`,
-		!!promptArgs && typeof promptArgs[3] === 'string' &&
-			promptArgs[3].includes(`HANDOVER for @freebuff-1`) &&
-			promptArgs[3].includes(`Automatic recovery: ${kind}`) &&
-			promptArgs[3].includes('ids: 41, 42') &&
-			promptArgs[3].includes('last delivered message id: 40')
-	);
-	check(
-		`${kind}: queued messages stay pending and are reset once, no duplicates`,
-		state.pending.length === 2 &&
-			state.pending.map((entry) => entry.messageId).join(',') === '41,42' &&
-			state.resets === 1
-	);
-	check(`${kind}: success removes the signal file and records no retry state`, !existsSync(signalPath) && Object.keys(manager.serialize()).length === 0);
-	check(`${kind}: one fresh agent is verified on the new pane`, state.agents.length === 1 && state.agents[0].paneId === 'pane-2');
-	rmSync(dir, { recursive: true, force: true });
-}
+	console.log('— verification and failed attempts');
+	const verifyCases: Array<{
+		name: string;
+		setup: (host: HostState) => Partial<ConstructorParameters<typeof RecoveryManager>[1]> | void;
+		expected: string;
+	}> = [
+		{ name: 'wrong workspace', setup: (h) => { h.freshWorkspace = 'other'; }, expected: 'preserved workspace' },
+		{ name: 'missing footer', setup: (h) => { h.footer = 'no footer'; }, expected: 'footer' },
+		{ name: 'model mismatch', setup: (h) => { h.freshModelOverride = 'm-other'; }, expected: 'model' },
+		{ name: 'run count too high', setup: (h) => { h.freshRuns = 2; }, expected: 'run count' },
+		{ name: 'identity mismatch', setup: (h) => { h.identityOk = false; }, expected: 'whoami' }
+	];
+	for (const testCase of verifyCases) {
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-verify-'));
+		try {
+			const state = createState([pending(2)]);
+			testCase.setup(state);
+			const path = writeSignal(caseDir, signal());
+			const manager = managerFor(state, caseDir, { maxAttempts: 1 });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				`${testCase.name} fails verification without resetting the queue`,
+				state.resets.length === 0 &&
+					state.alerts.length === 1 &&
+					existsSync(path) &&
+					manager.isRecovering('freebuff-1') &&
+					(state.logs.find((line) => line.includes('failed (released)')) ?? '').includes(testCase.expected),
+				state.logs.find((line) => line.includes('failed (released)')) ?? ''
+			);
+			const callsAfterAlert = state.calls.filter((entry) => entry.args.join(' ') !== 'agent list').length;
+			await manager.poll();
+			await manager.waitForIdle();
+			const callsAfterPoll = state.calls.filter((entry) => entry.args.join(' ') !== 'agent list').length;
+			check(`${testCase.name} stops retrying after the alert and keeps the outbox paused`, callsAfterPoll === callsAfterAlert && manager.isRecovering('freebuff-1'));
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
 
-// 3. Current plugin (no signal) and malformed signals leave everything untouched.
-{
-	const dir = mkdtempSync(join(tmpdir(), 'recovery-none-'));
-	const state = makeState();
-	const manager = new RecoveryManager(makeHost(state), options(dir));
-	await manager.poll();
-	check('no signal directory: no herdr calls and queued messages untouched', state.calls.length === 0 && state.resets === 0 && state.pending.length === 2);
-	writeFileSync(join(dir, 'pane_1.json'), JSON.stringify({ version: 1, paneId: 'pane-1', kind: 'unknown', event: 'x', seq: 2, updatedAt: 'now' }));
-	await manager.poll();
-	check('unknown signal kind is ignored without touching the agent', state.calls.length === 0 && state.resets === 0);
-	rmSync(dir, { recursive: true, force: true });
-}
-
-// 4. Bounded retries, backoff and exactly one alert.
-{
-	const dir = mkdtempSync(join(tmpdir(), 'recovery-retry-'));
-	const state = makeState();
-	state.failClose = true;
-	const manager = new RecoveryManager(makeHost(state), options(dir, { backoffBaseMs: 1000, maxAttempts: 3 }));
-	writeFileSync(
-		join(dir, 'pane_1.json'),
-		JSON.stringify({ version: 1, paneId: 'pane-1', kind: 'released', event: 'released_session', seq: 2, updatedAt: 'now' })
-	);
-	await manager.poll();
-	const first = manager.serialize()['freebuff-1'];
-	check('failed recovery increments attempts and schedules backoff', first?.attempts === 1 && first.nextAttemptAt === 1_001_000 && state.resets === 1);
-	await manager.poll();
-	check('retry waits until nextAttemptAt', state.resets === 1);
-	state.now = first.nextAttemptAt;
-	await manager.poll();
-	const second = manager.serialize()['freebuff-1'];
-	state.now = second.nextAttemptAt;
-	await manager.poll();
-	const third = manager.serialize()['freebuff-1'];
-	check(
-		'third failure posts one clear alert and stops retrying',
-		third?.attempts === 3 && third.alerted === true && state.alerts.length === 1 &&
-			state.alerts[0].includes('Automatic recovery for @freebuff-1 failed after 3 attempts')
-	);
-	const callsAfterAlert = state.calls.length;
-	state.now = third.nextAttemptAt + 10_000;
-	await manager.poll();
-	const newCalls = state.calls.slice(callsAfterAlert);
-	check(
-		'after the alert no further recovery actions run',
-		!newCalls.some((args) => args[0] === 'pane' || args[0] === 'tab' || args[1] === 'start' || args[1] === 'prompt') &&
-			state.resets === 3 &&
-			state.alerts.length === 1
-	);
+	console.log('— retries, queue safety, null model and races');
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-retry-'));
+		try {
+			const state = createState([pending(2)]);
+			state.failStart = true;
+			const path = writeSignal(caseDir, signal());
+			const manager = managerFor(state, caseDir, { maxAttempts: 3 });
+			for (let attempt = 0; attempt < 3; attempt += 1) {
+				await manager.poll();
+				await manager.waitForIdle();
+				await sleep(5);
+			}
+			check(
+				'failed attempts never reset or drop queued messages',
+				state.resets.length === 0 && state.pending.length === 1 && existsSync(path)
+			);
+			check('three failed attempts post exactly one alert', state.alerts.length === 1);
+			check('recovery record pauses the outbox across retries and after the alert', manager.isRecovering('freebuff-1'));
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-null-'));
+		try {
+			const state = createState([pending(2)]);
+			writeSignal(caseDir, signal({ model: null }));
+			const manager = managerFor(state, caseDir, { maxAttempts: 1 });
+			await manager.poll();
+			await manager.waitForIdle();
+			const argLines = state.calls.map((entry) => entry.args.join(' '));
+			check(
+				'null model refuses to start a default model and keeps the queue intact',
+				!argLines.some((line) => line.startsWith('agent start ') || line.startsWith('pane close ')) &&
+					state.resets.length === 0 &&
+					state.alerts.length === 1 &&
+					(state.logs.at(-1) ?? '').includes('no model')
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-replace-'));
+		try {
+			const state = createState([pending(2)]);
+			writeSignal(caseDir, signal({ seq: 2 }));
+			state.onPrompt = () => {
+				writeSignal(caseDir, signal({ seq: 3, updatedAt: new Date().toISOString() }));
+			};
+			const manager = managerFor(state, caseDir);
+			await manager.poll();
+			await manager.waitForIdle();
+			const current = loadRecoverySignals(caseDir);
+			check(
+				'a newer signal written during recovery is not deleted',
+				current.length === 1 && current[0].seq === 3 && manager.isRecovering('freebuff-1') === false
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-missing-'));
+		try {
+			const state = createState([pending(4)]);
+			state.lastDelivered = null;
+			state.lastRoom = null;
+			writeSignal(caseDir, signal());
+			const manager = managerFor(state, caseDir);
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'missing persisted room state is disclosed in the note and posted once',
+				state.notices.length === 1 && state.notices[0].includes('missing persisted room state')
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-stale-'));
+		try {
+			const state = createState([pending(2)]);
+			writeSignal(caseDir, signal({ updatedAt: new Date(Date.now() - 120000).toISOString() }));
+			const manager = managerFor(state, caseDir, { maxSignalAgeMs: 60000 });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'stale signal causes no pane or queue action',
+				state.calls.every((entry) => entry.args.join(' ') === 'agent list') &&
+					state.resets.length === 0 &&
+					state.logs.some((line) => line.includes('ignored stale recovery signal')),
+				JSON.stringify({ calls: state.calls, resets: state.resets, logs: state.logs })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+} finally {
 	rmSync(dir, { recursive: true, force: true });
 }
 

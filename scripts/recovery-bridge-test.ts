@@ -63,9 +63,18 @@ writeFileSync(
 	JSON.stringify({
 		nextTab: 2,
 		nextPane: 2,
-		tabs: { 'tab-1': { username: agentName, paneId: 'pane-1', cwd: workspaceDir } },
+		tabs: {
+			'tab-1': { username: agentName, paneId: 'pane-1', cwd: workspaceDir, workspaceId: 'wK' }
+		},
 		agents: [
-			{ name: agentName, tabId: 'tab-1', paneId: 'pane-1', cwd: workspaceDir, status: 'idle' }
+			{
+				name: agentName,
+				tabId: 'tab-1',
+				paneId: 'pane-1',
+				cwd: workspaceDir,
+				workspaceId: 'wK',
+				model: 'm-test'
+			}
 		]
 	}),
 	{ mode: 0o600 }
@@ -107,6 +116,12 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
 	const url = new URL(request.url ?? '/', 'http://127.0.0.1');
 	if (url.pathname === '/api/rooms') {
 		sendJson(response, 200, { rooms: [room] });
+		return;
+	}
+	if (url.pathname === '/api/me') {
+		sendJson(response, 200, {
+			participant: { id: 'agent-1', username: agentName, display_name: 'Freebuff 1', kind: 'agent' }
+		});
 		return;
 	}
 	if (url.pathname === `/api/rooms/${room.id}/messages` && request.method === 'GET') {
@@ -220,7 +235,7 @@ try {
 			kind: 'released',
 			event: 'released_session',
 			sessionId: 'old-session',
-			model: 'model X',
+			model: 'm-test',
 			cwd: workspaceDir,
 			seq: 2,
 			updatedAt: new Date().toISOString()
@@ -240,12 +255,19 @@ try {
 		lines.join(' | ')
 	);
 	check(
-		'fresh tab is created in the preserved workspace',
-		lines.some((line) => line === `tab create --cwd ${workspaceDir} --label ${agentName} --no-focus`)
+		'fresh tab is created in the preserved herdr workspace and workspace directory',
+		lines.some(
+			(line) =>
+				line ===
+				`tab create --workspace wK --cwd ${workspaceDir} --label ${agentName} --no-focus`
+		),
+		lines.find((line) => line.startsWith('tab create ')) ?? ''
 	);
 	check(
 		'fresh session keeps the agent name and model',
-		lines.includes(`agent start ${agentName} --kind freebuff --pane pane-2 --timeout 120000 -- --model model X`),
+		lines.includes(
+			`agent start ${agentName} --kind freebuff --pane pane-2 --timeout 120000 -- --model m-test`
+		),
 		lines.find((line) => line.startsWith('agent start ')) ?? ''
 	);
 	const handover = promptBlocks().find((block) => block.includes('HANDOVER for @freebuff-1'));

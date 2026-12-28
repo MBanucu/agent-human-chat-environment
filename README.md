@@ -598,30 +598,35 @@ join is the baseline and only newer messages are unread.
   start a fresh session before the next unrelated task. Prompts injected into a
   running turn and sessions below the threshold get no reminder.
 - Automatic recovery of released Freebuff sessions: the bridge reads typed
-  signal files published by the lifecycle plugin's v2 consumer in its
-  recovery directory under the plugin state directory
-  (`CHAT_BRIDGE_RECOVERY_DIR` overrides the directory). Each file follows
-  contract version 1: `paneId`, `kind` (`released`, `expired` or
-  `superseded`), `event`, optional `sessionId`, `model`, `cwd`, `seq` and
-  `updatedAt`. The bridge ignores a missing directory, malformed files,
-  unknown versions or unknown kinds, so it works with the current lifecycle
-  plugin that does not publish signals yet. For a signal whose pane matches a
-  listed herdr agent, the bridge takes a per-agent recovery lock, resets that
-  agent's pending outbox entries (dropping `acceptedAt`, delivery probe and
-  stale auto-post baseline) so each queued room message is replayed once, closes
-  only that agent's old pane (tab close fallback), creates a fresh tab in the
-  same workspace, starts the same agent name with the same `--model` from the
-  signal, verifies the new agent on the new pane, and prompts it with a
-  `HANDOVER for @<name>` note before releasing the lock so the normal outbox
-  pump replays the queued messages. The handover lists the recovery kind, old
-  and new pane, previous session id, room and last delivered message id, the
-  preserved workspace and the queued message ids; agents confirm with
-  `Handover read`. Failures retry with exponential backoff
+  signal files published by the lifecycle plugin's v2 consumer in the shared
+  recovery directory `${XDG_STATE_HOME:-~/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery`
+  (`CHAT_BRIDGE_RECOVERY_DIR` overrides it). Each file follows contract version
+  1: `paneId`, `kind` (`released`, `expired` or `superseded`), `event`,
+  optional `sessionId`, `model`, `cwd`, `seq` and `updatedAt`. The bridge
+  ignores missing directories, malformed files, unknown versions/kinds,
+  signals older than `CHAT_BRIDGE_RECOVERY_MAX_SIGNAL_AGE_MS` (default 300000),
+  and signals whose session no longer matches the listed pane. For a matching
+  pane, recovery runs asynchronously per agent (never blocking the main room
+  loop): it closes only that pane (never its tab), creates a fresh tab with
+  `--workspace <id>` and the preserved cwd, starts the same agent name and
+  mandatory same `--model` (a null model is refused rather than starting the
+  default), then verifies the fresh agent is on the new pane, in the preserved
+  workspace, has a new session log with at most
+  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, shows the model
+  footer, and passes an identity check with its own token (`/api/me`). Only
+  after the handover prompt is accepted does it reset the agent's pending outbox
+  entries to replay once (dropping every id `<= lastDeliveredMessageId`, then
+  clearing delivery probe and stale auto-post baseline). The handover uses the
+  persisted last room and last delivered id, lists queued ids and rooms, and
+  discloses missing persisted state (plus one #general notice) or a stale
+  snapshot. Failed attempts leave the outbox untouched and paused for the whole
+  retry window; retries back off exponentially
   (`CHAT_BRIDGE_RECOVERY_BACKOFF_BASE_MS`, default 5000; cap
-  `CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS`, default 60000), retry state persists
-  in bridge state, and after `CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS` (default 3)
-  the bridge posts one clear alert in the room and stops retrying. Set
-  `CHAT_BRIDGE_RECOVERY=0` to disable recovery.
+  `CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS`, default 60000), retry state persists in
+  bridge state, and after `CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS` (default 3) the
+  bridge posts one alert and keeps that agent paused. The signal file is
+  removed after success only when unchanged (same pane/kind/seq/updatedAt), so
+  a newer replacement signal survives. Set `CHAT_BRIDGE_RECOVERY=0` to disable.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
   resets that room's cursor to 0, archives and reinstalls clean workspaces and

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type RecoveryKind = 'released' | 'expired' | 'superseded';
@@ -17,11 +17,17 @@ export type RecoverySignal = {
 
 export type RecoveryRecord = {
 	key: string;
+	name: string;
 	kind: RecoveryKind;
 	paneId: string;
+	workspaceId: string;
+	sessionId: string | null;
+	model: string | null;
+	cwd: string;
 	attempts: number;
 	nextAttemptAt: number;
 	alerted: boolean;
+	noticePosted: boolean;
 	lastError?: string;
 };
 
@@ -29,6 +35,7 @@ export type HerdrRecoveryAgent = {
 	name: string;
 	paneId: string;
 	tabId: string | null;
+	workspaceId: string | null;
 	sessionId: string | null;
 	cwd: string | null;
 };
@@ -38,6 +45,21 @@ export type RecoveryPendingEntry = {
 	roomId: string;
 	roomSlug: string;
 	roomClearedAt: string | null;
+};
+
+export type RecoveryRoomRef = { roomId: string; roomSlug: string };
+
+export type RecoveryFreshSession = {
+	sessionId: string | null;
+	model: string | null;
+	runs: number;
+};
+
+export type RecoveryHandoverSnapshot = {
+	lastDeliveredMessageId: number | null;
+	lastRoom: RecoveryRoomRef | null;
+	pending: RecoveryPendingEntry[];
+	queueCutoff: number | null;
 };
 
 export type RecoveryRunResult = {
@@ -50,8 +72,12 @@ export type RecoveryRunResult = {
 export type RecoveryHost = {
 	runHerdr(args: string[], timeout: number): Promise<RecoveryRunResult>;
 	pendingFor(name: string): RecoveryPendingEntry[];
-	resetPendingFor(name: string): void;
+	resetPendingFor(name: string, minMessageIdExclusive: number | null): void;
 	lastDeliveredMessageId(name: string): number | null;
+	lastRoom(name: string): RecoveryRoomRef | null;
+	freshSessionFor(name: string): RecoveryFreshSession;
+	verifyIdentity(name: string): Promise<{ ok: boolean; detail: string }>;
+	postNotice(text: string): Promise<void>;
 	postAlert(name: string, text: string): Promise<void>;
 	saveState(): void;
 	log(line: string): void;
@@ -71,6 +97,8 @@ export type RecoveryOptions = {
 	startTimeoutMs: number;
 	promptTimeoutMs: number;
 	closeTimeoutMs: number;
+	maxSignalAgeMs: number;
+	maxFreshRuns: number;
 };
 
 export const DEFAULT_RECOVERY_OPTIONS: Omit<RecoveryOptions, 'signalsDir'> = {
@@ -83,7 +111,9 @@ export const DEFAULT_RECOVERY_OPTIONS: Omit<RecoveryOptions, 'signalsDir'> = {
 	herdrTimeoutMs: 15000,
 	startTimeoutMs: 120000,
 	promptTimeoutMs: 30000,
-	closeTimeoutMs: 10000
+	closeTimeoutMs: 10000,
+	maxSignalAgeMs: 300000,
+	maxFreshRuns: 1
 };
 
 const RECOVERY_KINDS = new Set<RecoveryKind>(['released', 'expired', 'superseded']);
@@ -136,6 +166,21 @@ export function loadRecoverySignals(signalsDir: string): RecoverySignal[] {
 	return signals;
 }
 
+export function signalIsStale(
+	signal: RecoverySignal,
+	now: number,
+	maxAgeMs: number,
+	agent: HerdrRecoveryAgent | null
+): string | null {
+	const updatedAt = Date.parse(signal.updatedAt);
+	if (!Number.isFinite(updatedAt)) return 'invalid updatedAt';
+	if (now - updatedAt > maxAgeMs) return 'signal is older than the recovery window';
+	if (signal.sessionId && agent?.sessionId && agent.sessionId !== signal.sessionId) {
+		return 'agent session no longer matches the signal session';
+	}
+	return null;
+}
+
 export function recoveryBackoffMs(attempts: number, baseMs: number, maxMs: number): number {
 	return Math.min(maxMs, baseMs * 2 ** Math.max(0, attempts - 1));
 }
@@ -174,6 +219,7 @@ export function parseRecoveryAgents(stdout: string): HerdrRecoveryAgent[] | null
 			name,
 			paneId,
 			tabId: asString(entry.tab_id) ?? asString(entry.tabId),
+			workspaceId: asString(entry.workspace_id) ?? asString(entry.workspaceId),
 			sessionId,
 			cwd: asString(entry.cwd)
 		});
@@ -224,6 +270,15 @@ function safeModelArg(value: string | null): string | null {
 	return value.trim() || null;
 }
 
+export function parseFooterModel(paneText: string): string | null {
+	for (const line of paneText.split(/\r?\n/)) {
+		if (!line.includes('/model to change')) continue;
+		const segment = line.split('•')[0].trim().replace(/^[│|]\s*/, '').trim();
+		if (segment) return segment;
+	}
+	return null;
+}
+
 export function buildRecoveryHandover(input: {
 	name: string;
 	kind: RecoveryKind;
@@ -231,37 +286,78 @@ export function buildRecoveryHandover(input: {
 	paneId: string;
 	oldSessionId: string | null;
 	newPaneId: string;
-	roomId: string | null;
-	roomSlug: string | null;
-	lastDeliveredMessageId: number | null;
-	pending: RecoveryPendingEntry[];
-	cwd: string | null;
+	workspaceId: string;
+	snapshot: RecoveryHandoverSnapshot;
+	stale: boolean;
+	replayIds: number[];
+	cwd: string;
 }): string {
-	const pendingIds = input.pending.map((entry) => entry.messageId).join(', ') || 'none';
-	const room = input.roomId && input.roomSlug ? `#${input.roomSlug} (${input.roomId})` : 'unknown';
+	const pendingRooms = [
+		...new Map(
+			input.snapshot.pending.map((entry) => [
+				entry.roomId,
+				`#${entry.roomSlug} (${entry.roomId})`
+			])
+		).values()
+	];
+	const room = input.snapshot.lastRoom
+		? `#${input.snapshot.lastRoom.roomSlug} (${input.snapshot.lastRoom.roomId})`
+		: pendingRooms[0] ?? 'unknown';
+	const missing: string[] = [];
+	if (input.snapshot.lastDeliveredMessageId === null) missing.push('last delivered id');
+	if (input.snapshot.lastRoom === null) missing.push('last room');
+	const replay = input.replayIds.join(', ') || 'none';
 	const lines = [
 		`HANDOVER for @${input.name} — ${input.at}`,
 		`Automatic recovery: ${input.kind} on pane ${input.paneId}; fresh pane ${input.newPaneId}`,
 		`Previous session: ${input.oldSessionId ?? 'unknown'}`,
-		`Room: ${room}; last delivered message id: ${input.lastDeliveredMessageId ?? 'none'}`,
+		`Room: ${room}; last delivered message id: ${input.snapshot.lastDeliveredMessageId ?? 'none'}`,
 		`Open tasks/claims: re-read your assigned board cards in the room before acting; the bridge does not track them.`,
-		`Workspace: ${input.cwd ?? 'the recovered tab working directory'} (files and branches are preserved).`,
-		`Queued room messages preserved: ${input.pending.length} (ids: ${pendingIds}). They are replayed once after this note.`,
+		`Workspace: ${input.cwd} (herdr workspace ${input.workspaceId}; files and branches are preserved).`,
+		`Queued room messages preserved: ${input.replayIds.length} (ids: ${replay}); queue cutoff id: ${input.snapshot.queueCutoff ?? 'none'}. They are replayed once after this note.`,
+		...(pendingRooms.length ? [`Rooms with queued messages: ${pendingRooms.join(', ')}.`] : []),
+		...(missing.length
+			? [
+					`Missing persisted state: ${missing.join(' and ')} unavailable after a bridge restart; re-read the room before acting.`
+				]
+			: []),
+		...(input.stale
+			? [
+					'Handover staleness: room state advanced while the pane was being recovered; this note uses the latest state and you must re-read the room before acting.'
+				]
+			: []),
 		`Next step: confirm "Handover read" in the room, then process the queued message(s).`
 	];
-	return lines.map((line) => line.slice(0, 1600)).join('\n').slice(0, 7000);
+	return lines.map((line) => line.slice(0, 1600)).join('\n').slice(0, 7600);
+}
+
+export function isRecoveryHandoverStale(
+	captured: RecoveryHandoverSnapshot,
+	current: RecoveryHandoverSnapshot
+): boolean {
+	if (captured.lastDeliveredMessageId !== current.lastDeliveredMessageId) return true;
+	if (captured.lastRoom?.roomId !== current.lastRoom?.roomId) return true;
+	if (captured.lastRoom?.roomSlug !== current.lastRoom?.roomSlug) return true;
+	if (captured.queueCutoff !== current.queueCutoff) return true;
+	if (captured.pending.length !== current.pending.length) return true;
+	return captured.pending.some((entry, index) => entry.messageId !== current.pending[index]?.messageId);
 }
 
 export function loadRecoveryRecords(raw: unknown): Map<string, RecoveryRecord> {
 	const records = new Map<string, RecoveryRecord>();
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return records;
-	for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+	for (const [entryName, value] of Object.entries(raw as Record<string, unknown>)) {
 		if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
 		const record = value as Record<string, unknown>;
 		const key = asString(record.key);
 		const kind = asString(record.kind) as RecoveryKind | null;
 		const paneId = asString(record.paneId);
-		if (!key || !kind || !RECOVERY_KINDS.has(kind) || !paneId) continue;
+		const name = asString(record.name) ?? entryName;
+		const workspaceId = asString(record.workspaceId);
+		const cwd = asString(record.cwd);
+		if (!key || !kind || !RECOVERY_KINDS.has(kind) || !paneId || !name || !workspaceId || !cwd) {
+			continue;
+		}
 		const attempts =
 			typeof record.attempts === 'number' && Number.isFinite(record.attempts) && record.attempts >= 0
 				? Math.floor(record.attempts)
@@ -272,11 +368,17 @@ export function loadRecoveryRecords(raw: unknown): Map<string, RecoveryRecord> {
 				: 0;
 		records.set(name, {
 			key,
+			name,
 			kind,
 			paneId,
+			workspaceId,
+			sessionId: asString(record.sessionId),
+			model: asString(record.model),
+			cwd,
 			attempts,
 			nextAttemptAt,
 			alerted: record.alerted === true,
+			noticePosted: record.noticePosted === true,
 			...(typeof record.lastError === 'string' ? { lastError: record.lastError } : {})
 		});
 	}
@@ -287,10 +389,33 @@ export function serializeRecoveryRecords(records: Map<string, RecoveryRecord>): 
 	return Object.fromEntries(records);
 }
 
+function removeSignalIfUnchanged(signalsDir: string, signal: RecoverySignal): void {
+	const safe = signal.paneId.replace(/[^A-Za-z0-9_-]/g, '_');
+	const file = join(signalsDir, `${safe}.json`);
+	try {
+		if (!existsSync(file)) return;
+		const current = parseSignal(JSON.parse(readFileSync(file, 'utf8')));
+		if (!current) return;
+		if (
+			current.paneId !== signal.paneId ||
+			current.kind !== signal.kind ||
+			current.seq !== signal.seq ||
+			current.updatedAt !== signal.updatedAt
+		) {
+			return;
+		}
+		unlinkSync(file);
+	} catch {
+		// A removed or rewritten signal file is harmless.
+	}
+}
+
 export class RecoveryManager {
 	private readonly options: RecoveryOptions;
 	private readonly host: RecoveryHost;
 	private readonly inFlight = new Set<string>();
+	private readonly tasks = new Set<Promise<void>>();
+	private readonly staleLogged = new Set<string>();
 	private readonly records = new Map<string, RecoveryRecord>();
 
 	constructor(
@@ -312,7 +437,14 @@ export class RecoveryManager {
 	}
 
 	isRecovering(name: string): boolean {
-		return this.inFlight.has(name);
+		return this.inFlight.has(name) || this.records.has(name);
+	}
+
+	async waitForIdle(): Promise<void> {
+		while (this.tasks.size > 0) {
+			await Promise.all([...this.tasks]);
+			await this.host.sleep(0);
+		}
 	}
 
 	async poll(): Promise<void> {
@@ -322,31 +454,75 @@ export class RecoveryManager {
 		if (!listed.ok) return;
 		const agents = parseRecoveryAgents(listed.stdout);
 		if (!agents) return;
+		const now = this.host.now();
 		for (const signal of signals) {
-			const agent = agents.find((entry) => entry.paneId === signal.paneId);
-			if (!agent) continue;
-			if (this.inFlight.has(agent.name)) continue;
+			const matchingAgent = agents.find((entry) => entry.paneId === signal.paneId) ?? null;
 			const key = `${signal.paneId}:${signal.seq}:${signal.kind}`;
-			let record = this.records.get(agent.name);
+			const existing = [...this.records.values()].find((record) => record.key === key);
+			const stale = signalIsStale(signal, now, this.options.maxSignalAgeMs, matchingAgent ?? existingAgent(existing, agents));
+			if (stale) {
+				if (!this.staleLogged.has(key)) {
+					this.staleLogged.add(key);
+					this.host.log(`ignored stale recovery signal ${signal.kind} for pane ${signal.paneId}: ${stale}`);
+				}
+				continue;
+			}
+			const name = matchingAgent?.name ?? existing?.name ?? null;
+			if (!name) continue;
+			if (this.inFlight.has(name)) continue;
+			const agent =
+				matchingAgent ??
+				agents.find((entry) => entry.name === name) ??
+				(existing ? syntheticAgent(existing) : null);
+			if (!agent) continue;
+			let record = this.records.get(name);
 			if (!record || record.key !== key) {
+				const workspaceId = agent.workspaceId ?? '';
+				const cwd = signal.cwd ?? agent.cwd ?? joinMissingCwd(name);
 				record = {
 					key,
+					name,
 					kind: signal.kind,
 					paneId: signal.paneId,
+					workspaceId,
+					sessionId: signal.sessionId ?? agent.sessionId,
+					model: signal.model,
+					cwd,
 					attempts: 0,
 					nextAttemptAt: 0,
-					alerted: false
+					alerted: false,
+					noticePosted: false
 				};
-				this.records.set(agent.name, record);
-				this.host.log(`recovery signal ${signal.kind} detected for ${agent.name} on pane ${signal.paneId}`);
+				this.records.set(name, record);
+				this.host.log(`recovery signal ${signal.kind} detected for ${name} on pane ${signal.paneId}`);
 				this.host.saveState();
 			}
 			if (record.alerted && record.attempts >= this.options.maxAttempts) continue;
-			const now = this.host.now();
 			if (now < record.nextAttemptAt) continue;
-			await this.recover(agent, signal, record);
-			this.host.saveState();
+			this.inFlight.add(name);
+			const task = this.recover(agent, signal, record)
+				.catch((error: unknown) => {
+					this.host.log(`recovery task error for ${name}: ${errorMessage(error)}`);
+				})
+				.finally(() => {
+					this.inFlight.delete(name);
+					this.tasks.delete(task);
+					this.host.saveState();
+				});
+			this.tasks.add(task);
+			void task;
 		}
+	}
+
+	private snapshotFor(name: string): RecoveryHandoverSnapshot {
+		const pending = this.host.pendingFor(name);
+		const queueCutoff = pending.length ? Math.max(...pending.map((entry) => entry.messageId)) : null;
+		return {
+			lastDeliveredMessageId: this.host.lastDeliveredMessageId(name),
+			lastRoom: this.host.lastRoom(name),
+			pending,
+			queueCutoff
+		};
 	}
 
 	private async recover(
@@ -356,29 +532,48 @@ export class RecoveryManager {
 	): Promise<void> {
 		const options = this.options;
 		const name = agent.name;
-		this.inFlight.add(name);
 		try {
-			const pending = this.host.pendingFor(name);
-			this.host.resetPendingFor(name);
-			this.host.log(
-				`recovering ${name} after ${signal.kind} on pane ${signal.paneId}; preserved ${pending.length} queued message(s)`
-			);
-			const oldPaneClose = await this.host.runHerdr(['pane', 'close', signal.paneId], options.closeTimeoutMs);
-			if (!oldPaneClose.ok && agent.tabId) {
-				const oldTabClose = await this.host.runHerdr(['tab', 'close', agent.tabId], options.closeTimeoutMs);
-				if (!oldTabClose.ok) throw new Error('old pane and tab close failed');
+			if (!record.workspaceId) throw new Error('recovered agent has no herdr workspace id');
+			if (!record.cwd) throw new Error('recovered agent has no working directory');
+			const model = safeModelArg(record.model);
+			if (!model) {
+				throw new Error('signal has no model; refusing to start the default model instead of the same model');
 			}
-			if (!(await this.waitForOldPaneGone(name, signal.paneId))) {
+			const captured = this.snapshotFor(name);
+			const lastDelivered = captured.lastDeliveredMessageId;
+			const replayEntries = captured.pending.filter(
+				(entry) => lastDelivered === null || entry.messageId > lastDelivered
+			);
+			this.host.log(
+				`recovering ${name} after ${signal.kind} on pane ${signal.paneId}; preserved ${replayEntries.length} queued message(s)`
+			);
+			const before = await this.listAgents();
+			if (before?.some((entry) => entry.paneId === signal.paneId)) {
+				const closed = await this.host.runHerdr(
+					['pane', 'close', signal.paneId],
+					options.closeTimeoutMs
+				);
+				if (!closed.ok) throw new Error('old pane close failed (tab close is not used to protect other panes)');
+			}
+			if (!(await this.waitForOldPaneGone(signal.paneId))) {
 				throw new Error('old pane did not disappear');
 			}
-			const cwd = signal.cwd ?? agent.cwd ?? joinMissingCwd(name);
 			const tabResult = await this.host.runHerdr(
-				['tab', 'create', '--cwd', cwd, '--label', name, '--no-focus'],
+				[
+					'tab',
+					'create',
+					'--workspace',
+					record.workspaceId,
+					'--cwd',
+					record.cwd,
+					'--label',
+					name,
+					'--no-focus'
+				],
 				options.herdrTimeoutMs
 			);
 			const created = tabResult.ok ? parseTabCreate(tabResult.stdout) : null;
-			if (!created) throw new Error('fresh tab create failed');
-			const model = safeModelArg(signal.model);
+			if (!created) throw new Error('fresh tab create failed in the preserved workspace');
 			const startArgs = [
 				'agent',
 				'start',
@@ -389,29 +584,40 @@ export class RecoveryManager {
 				created.paneId,
 				'--timeout',
 				'120000',
-				...(model ? ['--', '--model', model] : [])
+				'--',
+				'--model',
+				model
 			];
 			const started = await this.host.runHerdr(startArgs, options.startTimeoutMs);
 			if (!started.ok) {
 				await this.host.runHerdr(['tab', 'close', created.tabId], options.closeTimeoutMs);
 				throw new Error('fresh agent start failed');
 			}
-			if (!(await this.waitForFreshAgent(name, created.paneId, agent.sessionId))) {
+			const verification = await this.waitForFreshAgent(record, created.paneId);
+			if (!verification.ok) {
 				await this.host.runHerdr(['tab', 'close', created.tabId], options.closeTimeoutMs);
-				throw new Error('fresh agent verification failed');
+				throw new Error(`fresh agent verification failed: ${verification.reason}`);
 			}
+			const current = this.snapshotFor(name);
+			const stale = isRecoveryHandoverStale(captured, current);
+			const currentLastDelivered = current.lastDeliveredMessageId;
+			const currentReplayIds = current.pending
+				.filter((entry) => currentLastDelivered === null || entry.messageId > currentLastDelivered)
+				.map((entry) => entry.messageId);
+			const missingState =
+				current.lastDeliveredMessageId === null || current.lastRoom === null;
 			const handover = buildRecoveryHandover({
 				name,
 				kind: signal.kind,
 				at: new Date(this.host.now()).toISOString(),
 				paneId: signal.paneId,
-				oldSessionId: signal.sessionId ?? agent.sessionId,
+				oldSessionId: record.sessionId,
 				newPaneId: created.paneId,
-				roomId: pending[0]?.roomId ?? null,
-				roomSlug: pending[0]?.roomSlug ?? null,
-				lastDeliveredMessageId: this.host.lastDeliveredMessageId(name),
-				pending,
-				cwd
+				workspaceId: record.workspaceId,
+				snapshot: current,
+				stale,
+				replayIds: currentReplayIds,
+				cwd: record.cwd
 			});
 			const handoverResult = await this.host.runHerdr(
 				['agent', 'prompt', name, handover],
@@ -421,25 +627,33 @@ export class RecoveryManager {
 				await this.host.runHerdr(['tab', 'close', created.tabId], options.closeTimeoutMs);
 				throw new Error('handover prompt failed');
 			}
+			// Reset the queue only after the fresh session exists, passed
+			// verification and accepted the handover. Failed attempts leave the
+			// outbox and pending auto-post state untouched and paused.
+			const cutoff = this.host.lastDeliveredMessageId(name);
+			this.host.resetPendingFor(name, cutoff);
 			this.records.delete(name);
-			try {
-				const safe = signal.paneId.replace(/[^A-Za-z0-9_-]/g, '_');
-				rmSync(join(options.signalsDir, `${safe}.json`), { force: true });
-			} catch {
-				// A removed or rewritten signal file is harmless.
+			removeSignalIfUnchanged(options.signalsDir, signal);
+			this.host.saveState();
+			if (missingState && !record.noticePosted) {
+				record.noticePosted = true;
+				try {
+					await this.host.postNotice(
+						`[bridge] Recovery of @${name} started with missing persisted room state after a bridge restart; the fresh session must re-read the room before acting.`
+					);
+				} catch (noticeError: unknown) {
+					this.host.log(`recovery notice for ${name} failed: ${errorMessage(noticeError)}`);
+				}
 			}
 			this.host.log(
-				`recovery complete for ${name} (${signal.kind}): fresh pane ${created.paneId}, ${pending.length} queued message(s) preserved`
+				`recovery complete for ${name} (${signal.kind}): fresh pane ${created.paneId}, ${currentReplayIds.length} queued message(s) preserved`
 			);
 		} catch (error: unknown) {
 			record.attempts += 1;
-			const message = error instanceof Error ? error.message : String(error);
+			const message = errorMessage(error);
 			record.lastError = message.slice(0, 300);
-			record.nextAttemptAt = this.host.now() + recoveryBackoffMs(
-				record.attempts,
-				options.backoffBaseMs,
-				options.backoffMaxMs
-			);
+			record.nextAttemptAt =
+				this.host.now() + recoveryBackoffMs(record.attempts, options.backoffBaseMs, options.backoffMaxMs);
 			this.host.log(
 				`recovery attempt ${record.attempts} for ${name} failed (${signal.kind}): ${record.lastError}`
 			);
@@ -448,57 +662,115 @@ export class RecoveryManager {
 				try {
 					await this.host.postAlert(
 						name,
-						`[bridge] Automatic recovery for @${name} failed after ${record.attempts} attempts (${signal.kind} on pane ${signal.paneId}): ${record.lastError}. Queued messages are preserved; manual owner attention needed.`
+						`[bridge] Automatic recovery for @${name} failed after ${record.attempts} attempts (${signal.kind} on pane ${signal.paneId}): ${record.lastError}. Queued messages are preserved and paused; manual owner attention needed.`
 					);
 				} catch (alertError: unknown) {
-					const alertMessage = alertError instanceof Error ? alertError.message : String(alertError);
-					this.host.log(`recovery alert for ${name} failed: ${alertMessage}`);
+					this.host.log(`recovery alert for ${name} failed: ${errorMessage(alertError)}`);
 				}
 			}
-		} finally {
-			this.inFlight.delete(name);
 		}
 	}
 
-	private async waitForOldPaneGone(name: string, paneId: string): Promise<boolean> {
+	private async listAgents(): Promise<HerdrRecoveryAgent[] | null> {
+		const listed = await this.host.runHerdr(['agent', 'list'], this.options.herdrTimeoutMs);
+		if (!listed.ok) return null;
+		return parseRecoveryAgents(listed.stdout);
+	}
+
+	private async waitForOldPaneGone(paneId: string): Promise<boolean> {
 		const deadline = this.host.now() + this.options.oldPaneGoneTimeoutMs;
 		for (;;) {
-			const listed = await this.host.runHerdr(['agent', 'list'], this.options.herdrTimeoutMs);
-			if (listed.ok) {
-				const agents = parseRecoveryAgents(listed.stdout);
-				if (agents && !agents.some((agent) => agent.paneId === paneId)) return true;
-				if (agents && agents.some((agent) => agent.name === name && agent.paneId === paneId)) {
-					// Still on the released pane.
-				}
-			}
+			const agents = await this.listAgents();
+			if (agents && !agents.some((agent) => agent.paneId === paneId)) return true;
 			if (this.host.now() >= deadline) return false;
 			await this.host.sleep(this.options.pollMs);
 		}
 	}
 
 	private async waitForFreshAgent(
-		name: string,
-		paneId: string,
-		oldSessionId: string | null
-	): Promise<boolean> {
+		record: RecoveryRecord,
+		paneId: string
+	): Promise<{ ok: boolean; reason: string }> {
 		const deadline = this.host.now() + this.options.verifyTimeoutMs;
+		let reason = 'fresh agent not listed';
 		for (;;) {
-			const listed = await this.host.runHerdr(['agent', 'list'], this.options.herdrTimeoutMs);
-			if (listed.ok) {
-				const agents = parseRecoveryAgents(listed.stdout);
-				const fresh = agents?.find((agent) => agent.name === name && agent.paneId === paneId);
-				if (fresh && (!oldSessionId || !fresh.sessionId || fresh.sessionId !== oldSessionId)) {
-					return true;
+			const agents = await this.listAgents();
+			const fresh = agents?.find((agent) => agent.name === record.name && agent.paneId === paneId);
+			if (fresh) {
+				if (fresh.workspaceId !== record.workspaceId) {
+					reason = 'fresh agent is not in the preserved workspace';
+				} else if (fresh.cwd && fresh.cwd !== record.cwd) {
+					reason = 'fresh agent working directory differs';
+				} else if (record.sessionId && fresh.sessionId && fresh.sessionId === record.sessionId) {
+					reason = 'fresh agent still has the old session id';
+				} else {
+					const session = this.host.freshSessionFor(record.name);
+					if (!session.sessionId) {
+						reason = 'fresh session id is not available yet';
+					} else if (record.sessionId && session.sessionId === record.sessionId) {
+						reason = 'fresh session log still has the old session id';
+					} else if (session.runs > this.options.maxFreshRuns) {
+						reason = `fresh run count ${session.runs} exceeds ${this.options.maxFreshRuns}`;
+					} else if (!record.model || session.model !== record.model) {
+						reason = `fresh session model ${session.model ?? 'unknown'} does not match ${record.model ?? 'unknown'}`;
+					} else {
+						const read = await this.host.runHerdr(
+							['agent', 'read', record.name, '--lines', '20', '--format', 'text'],
+							this.options.herdrTimeoutMs
+						);
+						const footer = read.ok ? parseFooterModel(read.stdout) : null;
+						const footerMatches =
+							footer !== null &&
+							(footer.toLowerCase() === record.model.toLowerCase() ||
+								/^m-/.test(record.model) ||
+								footer.toLowerCase().includes(record.model.toLowerCase()));
+						if (!footer) {
+							reason = 'model footer not visible on the fresh pane';
+						} else if (!footerMatches) {
+							reason = `model footer ${footer} does not show the requested model ${record.model}`;
+						} else {
+							const identity = await this.host.verifyIdentity(record.name);
+							if (!identity.ok) {
+								reason = `whoami identity check failed: ${identity.detail}`;
+							} else {
+								return { ok: true, reason: '' };
+							}
+						}
+					}
 				}
 			}
-			if (this.host.now() >= deadline) return false;
+			if (this.host.now() >= deadline) return { ok: false, reason };
 			await this.host.sleep(this.options.pollMs);
 		}
 	}
 }
 
+function existingAgent(
+	record: RecoveryRecord | undefined,
+	agents: HerdrRecoveryAgent[]
+): HerdrRecoveryAgent | null {
+	if (!record) return null;
+	return agents.find((entry) => entry.name === record.name) ?? null;
+}
+
+function syntheticAgent(record: RecoveryRecord): HerdrRecoveryAgent {
+	return {
+		name: record.name,
+		paneId: record.paneId,
+		tabId: null,
+		workspaceId: record.workspaceId,
+		sessionId: record.sessionId,
+		cwd: record.cwd
+	};
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 function joinMissingCwd(name: string): string {
-	const root = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT?.trim() ||
+	const root =
+		process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT?.trim() ||
 		join(process.env.HOME ?? '.', 'workspace', 'agent-human-chat-environment-agents');
 	return join(root, name);
 }
