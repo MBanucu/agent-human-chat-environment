@@ -232,7 +232,7 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 				sendJson(response, 400, { error: 'body must be 1-8000 characters' });
 				return;
 			}
-			if (heldLockBody !== null && text === heldLockBody && heldLockGate) {
+			if (heldLockBody !== null && text.includes(heldLockBody) && heldLockGate) {
 				await heldLockGate;
 			}
 			const unread = messages.filter((message) => unreadByAgent.has(message.id));
@@ -307,6 +307,7 @@ const bridgeEnv: NodeJS.ProcessEnv = {
 	CHAT_BRIDGE_STATE: stateFile,
 	CHAT_BRIDGE_POLL_MS: '100',
 	CHAT_BRIDGE_SESSION_POLL_MS: '100',
+	CHAT_BRIDGE_INTERMEDIATE_BATCH_MS: '200',
 	CHAT_BRIDGE_AUTO_POST_TIMEOUT_MS: '5000',
 	CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS: '1500',
 	CHAT_BRIDGE_RESET_TIMEOUT_MS: '2000',
@@ -443,17 +444,21 @@ try {
 
 	const intermediatePosted = await waitFor(
 		() =>
-			messages.filter((message) => message.author.username === agentName).length >= 2,
+			messages.filter((message) => message.author.username === agentName).length >= 1,
 		5000,
-		'auto-posted intermediate messages while the turn is streaming'
+		'batched intermediate message while the turn is streaming'
 	);
 	const afterIntermediates = messages.filter((message) => message.author.username === agentName);
+	const batchedBody = afterIntermediates[0]?.body ?? '';
 	check(
-		'bridge posts intermediate text before the turn completes, in order, without reasoning',
+		'bridge batches intermediate text in one labelled message before the turn completes, in order, without reasoning',
 		intermediatePosted &&
-			afterIntermediates.length === 2 &&
-			afterIntermediates[0]?.body === 'intermediate working note' &&
-			afterIntermediates[1]?.body === 'second intermediate note',
+			afterIntermediates.length === 1 &&
+			batchedBody.includes('[intermediate progress update — 2 blocks]') &&
+			batchedBody.indexOf('intermediate working note') !== -1 &&
+			batchedBody.indexOf('intermediate working note') < batchedBody.indexOf('second intermediate note') &&
+			!batchedBody.includes('planning') &&
+			!batchedBody.includes('done'),
 		JSON.stringify(afterIntermediates.map((message) => message.body))
 	);
 
@@ -483,15 +488,14 @@ try {
 	check(
 		'bridge posts the final text after the last tool block when the turn completes',
 		posted &&
-			autoPostsFirstTurn.length === 3 &&
-			autoPostsFirstTurn[0]?.body === 'intermediate working note' &&
-			autoPostsFirstTurn[1]?.body === 'second intermediate note' &&
-			autoPostsFirstTurn[2]?.body === 'Final automatic answer',
+			autoPostsFirstTurn.length === 2 &&
+			autoPostsFirstTurn[0]?.body === batchedBody &&
+			autoPostsFirstTurn[1]?.body === 'Final automatic answer',
 		JSON.stringify(autoPostsFirstTurn.map((message) => message.body))
 	);
 	check(
 		'auto-post acknowledges unread messages and retries the room lock',
-		lockCalls >= 4 && ackCalls === 1,
+		lockCalls >= 3 && ackCalls === 1,
 		`locks=${lockCalls} acks=${ackCalls}`
 	);
 
@@ -514,7 +518,7 @@ try {
 	const agentMessages = messages.filter((message) => message.author.username === agentName);
 	check(
 		'bridge skips auto-post when the agent already posted via the chat tool',
-		skipped && autoPostMessages === 3 && agentMessages.length === 4,
+		skipped && autoPostMessages === 2 && agentMessages.length === 3,
 		`auto posts=${autoPostMessages} agent messages=${agentMessages.length} bodies=${JSON.stringify(agentMessages.map((m) => m.body))}`
 	);
 
@@ -526,7 +530,7 @@ try {
 	]);
 	const trailingMarkerStripped = await waitFor(
 		() =>
-			autoPostMessages === 4 && messages.some((message) => message.body === 'Trailing marker answer.'),
+			autoPostMessages === 3 && messages.some((message) => message.body === 'Trailing marker answer.'),
 		5000,
 		'trailing inline no-reply marker on a real answer'
 	);
@@ -555,7 +559,7 @@ try {
 	inProgress?.blocks.push({ type: 'text', textType: 'text', content: 'Late final answer' });
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 	const latePosted = await waitFor(
-		() => autoPostMessages === 5 && messages.some((message) => message.body === 'Late final answer'),
+		() => autoPostMessages === 4 && messages.some((message) => message.body === 'Late final answer'),
 		5000,
 		'late final text in transcript'
 	);
@@ -591,7 +595,7 @@ try {
 	writeFileSync(sessionMessagesFile, JSON.stringify(chatMessages));
 	const streamedPosted = await waitFor(
 		() =>
-			autoPostMessages === 6 &&
+			autoPostMessages === 5 &&
 			messages.some((message) => message.body === 'Final answer after streaming'),
 		5000,
 		'streamed final answer after isComplete'
@@ -612,7 +616,7 @@ try {
 	]);
 	const trailingMarkerPosted = await waitFor(
 		() =>
-			autoPostMessages === 7 &&
+			autoPostMessages === 6 &&
 			messages.some((message) => message.body === 'Real answer before marker block'),
 		5000,
 		'answer before trailing marker block'
@@ -639,7 +643,7 @@ try {
 	);
 	check(
 		'bridge treats a final answer made only of repeated markers as no-reply',
-		repeatedNoReply && autoPostMessages === 7,
+		repeatedNoReply && autoPostMessages === 6,
 		`auto posts=${autoPostMessages}`
 	);
 
