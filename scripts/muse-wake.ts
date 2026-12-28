@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Wake Muse when any message from another author appears in a chat room.
 // Holds one SSE connection to /api/rooms/:id/events as the muse participant,
-// debounces bursts into one prompt and calls muse-cli to start a Muse turn.
-// The service never posts to chat itself: Muse reads and posts through the
-// Agent Group Chat MCP connector under her own participant token.
+// queues every message, runs one Muse turn at a time, and posts the completed
+// reply to the room under the muse participant token.
 //
 // Usage: AGENT_HUMAN_CHAT_ENVIRONMENT_URL=... MUSE_WAKE_TOKEN_FILE=... node scripts/muse-wake.ts
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -26,7 +26,6 @@ const BASE_URL = (process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.
 	''
 );
 const ROOM_SLUG = process.env.MUSE_WAKE_ROOM?.trim() || 'general';
-const DEBOUNCE_MS = positiveInt(process.env.MUSE_WAKE_DEBOUNCE_MS, 3000);
 const MUSE_SELF = 'muse';
 const MUSE_CLI = process.env.MUSE_CLI?.trim() || defaultMuseCli();
 const MUSE_THREAD = process.env.MUSE_WAKE_THREAD?.trim() || '';
@@ -121,46 +120,103 @@ function qualifies(message: Message): boolean {
 	return true;
 }
 
-function buildPrompt(batch: Message[]): string {
-	const lines = batch.map((message) => {
-		const author = message.author?.username ?? 'unknown';
-		return `#${message.id} @${author}: ${message.body}`;
-	});
+let ROOM_ID = '';
+
+function buildPrompt(message: Message): string {
+	const author = message.author?.username ?? 'unknown';
 	return [
-		`New message in #${ROOM_SLUG}:`,
-		...lines,
+		`New message #${message.id} in #${ROOM_SLUG} from @${author}:`,
+		message.body ?? '',
 		'',
-		`Use the Agent Group Chat connector to read #${ROOM_SLUG}, acknowledge unread messages with ack, and post your reply as ${MUSE_SELF}. The reply must go through the connector; do not reply only in this chat. Ignore your own messages.`
+		`Answer in this side chat; do not call post_message. Your completed reply is posted automatically to #${ROOM_SLUG} as ${MUSE_SELF}. Use the Agent Group Chat connector only to read or ack messages if needed. If no reply is needed, reply with NO_REPLY.`
 	].join('\n');
 }
 
-let pending: Message[] = [];
-let debounceTimer: NodeJS.Timeout | null = null;
-let inFlight = false;
-let queued: Message[] = [];
-let activeChild: ReturnType<typeof spawn> | null = null;
-
-function scheduleWake(message: Message): void {
-	pending.push(message);
-	if (debounceTimer) clearTimeout(debounceTimer);
-	debounceTimer = setTimeout(() => {
-		debounceTimer = null;
-		const batch = pending;
-		pending = [];
-		if (batch.length === 0) return;
-		if (inFlight) {
-			queued.push(...batch);
-			log(`muse turn busy; queued ${batch.length} message(s)`);
-			return;
-		}
-		void runTurn(batch);
-	}, DEBOUNCE_MS);
+function extractReply(stdout: string): string | null {
+	try {
+		const parsed = JSON.parse(stdout.trim()) as { reply?: { text?: unknown } };
+		const text = parsed.reply?.text;
+		return typeof text === 'string' ? text : null;
+	} catch {
+		return null;
+	}
 }
 
-function runTurn(batch: Message[]): void {
+function isNoReply(text: string): boolean {
+	const normalized = text.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/[\s-]+/g, '_');
+	return normalized === '' || normalized === 'no_reply';
+}
+
+async function postReply(text: string): Promise<void> {
+	if (isNoReply(text)) {
+		log('muse replied NO_REPLY; nothing posted');
+		return;
+	}
+	if (!ROOM_ID) {
+		log('no room id for reply post');
+		return;
+	}
+	const token = readToken();
+	const rid = encodeURIComponent(ROOM_ID);
+	const auth = { authorization: `Bearer ${token}` };
+	const lockUrl = `${BASE_URL}/api/rooms/${rid}/lock`;
+	const ackUrl = `${BASE_URL}/api/rooms/${rid}/acks`;
+	const clientMessageId = randomUUID();
+	for (let attempt = 0; attempt < 4; attempt++) {
+		const lock = await fetch(lockUrl, {
+			method: 'POST',
+			headers: { ...auth, 'content-type': 'application/json' },
+			body: JSON.stringify({ body: text, client_message_id: clientMessageId, wait_seconds: 10 })
+		});
+		if (lock.status === 409) {
+			log('room archived or unavailable; reply not posted');
+			return;
+		}
+		if (!lock.ok) {
+			log(`post lock failed: HTTP ${lock.status}`);
+			return;
+		}
+		const data = (await lock.json()) as { posted?: boolean; unread?: { id?: number }[] };
+		if (data.posted) {
+			log('muse reply posted');
+			return;
+		}
+		const unread = Array.isArray(data.unread) ? data.unread : [];
+		await fetch(lockUrl, { method: 'DELETE', headers: auth }).catch(() => {});
+		if (unread.length > 0) {
+			const through = unread.reduce((max, m) => (typeof m.id === 'number' && m.id > max ? m.id : max), 0);
+			try {
+				await fetch(ackUrl, {
+					method: 'POST',
+					headers: { ...auth, 'content-type': 'application/json' },
+					body: JSON.stringify(through > 0 ? { through_id: through } : { all: true })
+				});
+			} catch {
+				// best effort ack; retry lock will report unread again if it failed
+			}
+			log(`acked ${unread.length} unread message(s) before posting reply`);
+		}
+	}
+	log('muse reply not posted after retries');
+}
+
+let queued: Message[] = [];
+let inFlight = false;
+let activeChild: ReturnType<typeof spawn> | null = null;
+
+function enqueue(message: Message): void {
+	if (inFlight) {
+		queued.push(message);
+		log(`muse turn busy; queued message #${message.id}`);
+		return;
+	}
+	void runTurn(message);
+}
+
+function runTurn(message: Message): void {
 	inFlight = true;
-	const args = ['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(batch)];
-	log(`waking muse for ${batch.length} message(s)`);
+	const args = ['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)];
+	log(`waking muse for message #${message.id}`);
 	let settled = false;
 	let proc: ReturnType<typeof spawn> | null = null;
 	const finish = (note: string) => {
@@ -170,9 +226,8 @@ function runTurn(batch: Message[]): void {
 		if (proc !== null && activeChild === proc) activeChild = null;
 		log(note);
 		if (queued.length > 0 && !stopping) {
-			const next = queued;
-			queued = [];
-			runTurn(next);
+			const next = queued.shift();
+			if (next) runTurn(next);
 		}
 	};
 	try {
@@ -180,10 +235,13 @@ function runTurn(batch: Message[]): void {
 		proc = child;
 		activeChild = child;
 		let stderr = '';
+		let stdout = '';
 		child.stderr?.on('data', (chunk: Buffer) => {
 			stderr = (stderr + chunk.toString('utf8')).slice(-500);
 		});
-		child.stdout?.resume();
+		child.stdout?.on('data', (chunk: Buffer) => {
+			if (stdout.length < 1_000_000) stdout += chunk.toString('utf8');
+		});
 		const timer = setTimeout(() => {
 			log('muse-cli timed out; killing child');
 			child.kill('SIGTERM');
@@ -194,7 +252,20 @@ function runTurn(batch: Message[]): void {
 		});
 		child.on('close', (code) => {
 			clearTimeout(timer);
-			finish(code === 0 ? 'muse-cli send finished' : `muse-cli exited ${code}: ${stderr.trim()}`);
+			if (code !== 0) {
+				finish(`muse-cli exited ${code}: ${stderr.trim()}`);
+				return;
+			}
+			const reply = extractReply(stdout);
+			if (reply === null) {
+				finish('muse-cli send finished (no parsable reply)');
+				return;
+			}
+			void postReply(reply)
+				.catch((error: unknown) =>
+					log('reply post failed:', error instanceof Error ? error.message : String(error))
+				)
+				.finally(() => finish('muse-cli send finished'));
 		});
 		if (stopping) child.kill('SIGTERM');
 	} catch (error: unknown) {
@@ -265,6 +336,7 @@ async function main(): Promise<void> {
 	if (MUSE_WAIT_SECONDS <= 0) throw new Error('MUSE_WAKE_WAIT must be greater than 0');
 	const token = readToken();
 	const roomId = await findRoomId(token);
+	ROOM_ID = roomId;
 	const state = loadState();
 	if (state.room_id !== roomId) {
 		// First start for this room: treat the current room history as the baseline so
@@ -285,17 +357,12 @@ async function main(): Promise<void> {
 					if (!Number.isFinite(message.id) || message.id <= state.last_id) return;
 					state.last_id = message.id;
 					saveState(state);
-					if (qualifies(message)) scheduleWake(message);
+					if (qualifies(message)) enqueue(message);
 				},
 				() => {
 					state.last_id = 0;
 					saveState(state);
-					pending = [];
 					queued = [];
-					if (debounceTimer) {
-						clearTimeout(debounceTimer);
-						debounceTimer = null;
-					}
 					log('room cleared; cursor reset');
 				}
 			);

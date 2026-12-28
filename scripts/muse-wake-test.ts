@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Checks for scripts/muse-wake.ts against a local SSE stub and a fake muse-cli:
-// first-start baseline, wake-on-all policy, self-skip, debounce, single-flight, replay,
-// reconnect, clear, shutdown child kill and config validation.
+// first-start baseline, wake-on-all policy, self-skip, per-message queueing,
+// reply posting, no-reply suppression, replay, reconnect, clear, shutdown child
+// kill and config validation.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
@@ -33,6 +34,10 @@ log({ phase: 'start', t: Date.now(), args });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 if (prompt.includes('slowsleeper')) await sleep(15000);
 else if (prompt.includes('sleepy')) await sleep(600);
+const body = prompt.split('\\n')[1] ?? '';
+const ids = (prompt.match(/#\\d+/g) ?? []).join(',');
+const text = body.includes('noreply') ? 'NO_REPLY' : 'reply to ' + ids;
+process.stdout.write(JSON.stringify({ reply: { text } }) + '\\n');
 log({ phase: 'end', t: Date.now(), args });
 `
 );
@@ -75,6 +80,7 @@ function endStream(): void {
 	currentStream?.end();
 }
 const afterValues: string[] = [];
+const postedBodies: string[] = [];
 const server = createServer((req, res) => {
 	const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 	if (url.pathname === '/api/rooms') {
@@ -92,6 +98,34 @@ const server = createServer((req, res) => {
 				]
 			})
 		);
+		return;
+	}
+	if (url.pathname === '/api/rooms/r1/lock') {
+		if (req.method === 'DELETE') {
+			res.writeHead(204);
+			res.end();
+			return;
+		}
+		let raw = '';
+		req.on('data', (chunk: Buffer) => {
+			raw += chunk.toString('utf8');
+		});
+		req.on('end', () => {
+			let text = '';
+			try {
+				text = (JSON.parse(raw) as { body?: string }).body ?? '';
+			} catch {
+				text = '';
+			}
+			postedBodies.push(text);
+			res.writeHead(200, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ posted: true, message: { id: 100 + postedBodies.length, body: text } }));
+		});
+		return;
+	}
+	if (url.pathname === '/api/rooms/r1/acks') {
+		res.writeHead(200, { 'content-type': 'application/json' });
+		res.end(JSON.stringify({ acknowledged: [] }));
 		return;
 	}
 	if (url.pathname === '/api/rooms/r1/events') {
@@ -126,7 +160,6 @@ const baseEnv: NodeJS.ProcessEnv = {
 	AGENT_HUMAN_CHAT_ENVIRONMENT_URL: `http://127.0.0.1:${port}`,
 	MUSE_WAKE_TOKEN_FILE: tokenFile,
 	MUSE_WAKE_STATE: stateFile,
-	MUSE_WAKE_DEBOUNCE_MS: '150',
 	MUSE_WAKE_WAIT: '1',
 	MUSE_WAKE_THREAD: 'thread-1',
 	MUSE_CLI: fakeCli,
@@ -188,41 +221,44 @@ try {
 		JSON.stringify(firstArgs.slice(0, 5))
 	);
 
+	check('reply posted to the room under the muse token', await waitFor(() => postedBodies.length === 1, 3000) && postedBodies[0] === 'reply to #12', JSON.stringify(postedBodies));
+
 	// Wake on every message from another author; muse's own messages are skipped.
 	writeEvent(messageEvent(13, 'hermes', 'no mention here'));
 	writeEvent(messageEvent(14, 'muse', 'my own reply'));
+	check('wakes for a message from another agent without a mention', await waitFor(() => cliCalls().length === 2, 3000));
+	check('agent prompt has id 13', idsIn(cliCalls()[1]?.prompt ?? '') === '#13', idsIn(cliCalls()[1]?.prompt ?? ''));
 	writeEvent(messageEvent(15, 'guest', 'hello all'));
-	check(
-		'wakes for every other author (human or agent) and skips muse itself',
-		await waitFor(() => cliCalls().length === 2, 3000) && idsIn(cliCalls()[1]?.prompt ?? '') === '#13,#15',
-		idsIn(cliCalls()[1]?.prompt ?? '')
-	);
+	check('wakes for a human message without a mention', await waitFor(() => cliCalls().length === 3, 3000));
+	check('human prompt has id 15', idsIn(cliCalls()[2]?.prompt ?? '') === '#15', idsIn(cliCalls()[2]?.prompt ?? ''));
+	check('self message is never sent to muse-cli', !cliCalls().some((call) => idsIn(call.prompt) === '#14'));
+	check('prompt carries the full message body', (cliCalls()[2]?.prompt ?? '').includes('hello all'));
 	writeEvent(messageEvent(16, 'freebuff-24', 'a message from an agent'));
-	check('wakes on a message from an agent without a mention', await waitFor(() => cliCalls().length === 3, 3000));
-	check('agent prompt has id 16', idsIn(cliCalls()[2]?.prompt ?? '') === '#16', idsIn(cliCalls()[2]?.prompt ?? ''));
+	check('wakes on a later agent message', await waitFor(() => cliCalls().length === 4, 3000));
+	check('later prompt has id 16', idsIn(cliCalls()[3]?.prompt ?? '') === '#16', idsIn(cliCalls()[3]?.prompt ?? ''));
+	check('each reply is posted to the room', await waitFor(() => postedBodies.length === 4, 4000), JSON.stringify(postedBodies));
 
-	// Reconnect: replay at or below the cursor is ignored, new burst coalesces and serialises.
+	// Reconnect: replay at or below the cursor is ignored; every queued message runs separately.
 	endStream();
 	check('reconnects after the stream ends', await waitFor(() => afterValues.length === 2, 5000));
 	check('reconnect resumes after cursor 16', afterValues[1] === '16', JSON.stringify(afterValues));
-	writeEvent(messageEvent(16, 'freebuff-24', 'hey @MUSE please look'));
+	writeEvent(messageEvent(16, 'freebuff-24', 'a message from an agent'));
 	writeEvent(messageEvent(17, 'michael', 'sleepy one'));
-	await sleep(80);
 	writeEvent(messageEvent(18, 'michael', 'sleepy two'));
-	check(
-		'burst of qualifying messages is coalesced into one call',
-		await waitFor(() => cliCalls().length === 4, 3000) && idsIn(cliCalls()[3]?.prompt ?? '') === '#17,#18',
-		idsIn(cliCalls()[3]?.prompt ?? '')
-	);
 	writeEvent(messageEvent(19, 'michael', 'sleepy three'));
-	check('second batch is queued while a turn is in flight', await waitFor(() => cliCalls().length === 5, 4000));
+	check('every message in a burst gets its own turn', await waitFor(() => cliCalls().length === 7, 6000));
+	check(
+		'per-message prompts keep ids separate',
+		idsIn(cliCalls()[4]?.prompt ?? '') === '#17' && idsIn(cliCalls()[5]?.prompt ?? '') === '#18' && idsIn(cliCalls()[6]?.prompt ?? '') === '#19',
+		[4, 5, 6].map((i) => idsIn(cliCalls()[i]?.prompt ?? '')).join('|')
+	);
 	const calls = cliCalls();
 	check(
-		'single-flight: queued call starts after the first finishes',
-		calls.length >= 5 && calls[3] !== undefined && calls[4] !== undefined && calls[3].end !== null && calls[4].start >= (calls[3].end ?? Infinity),
-		`end3=${calls[3]?.end} start4=${calls[4]?.start}`
+		'single-flight: each queued turn starts after the previous finishes',
+		calls.length >= 7 && [4, 5, 6].every((i) => calls[i] !== undefined && calls[i - 1] !== undefined && calls[i].start >= (calls[i - 1].end ?? Infinity)),
+		calls.slice(3).map((call) => `${call.start}-${call.end}`).join(' ')
 	);
-	check('queued call has id 19', idsIn(cliCalls()[4]?.prompt ?? '') === '#19', idsIn(cliCalls()[4]?.prompt ?? ''));
+	check('sleepy replies posted in order', await waitFor(() => postedBodies.length === 7, 4000) && postedBodies.slice(4).join('|') === 'reply to #17|reply to #18|reply to #19', JSON.stringify(postedBodies));
 
 	// Clear resets the cursor and a new message with id 1 wakes.
 	endStream();
@@ -231,13 +267,25 @@ try {
 	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":1}\n\n');
 	await sleep(100);
 	writeEvent(messageEvent(1, 'michael', 'after clear'));
-	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 6, 3000));
-	check('post-clear call has id 1', idsIn(cliCalls()[5]?.prompt ?? '') === '#1', idsIn(cliCalls()[5]?.prompt ?? ''));
+	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 8, 3000));
+	check('post-clear call has id 1', idsIn(cliCalls()[7]?.prompt ?? '') === '#1', idsIn(cliCalls()[7]?.prompt ?? ''));
+	check('post-clear reply posted', await waitFor(() => postedBodies.length === 8, 3000));
+
+	// NO_REPLY suppression: the turn runs but nothing is posted.
+	writeEvent(messageEvent(2, 'michael', 'noreply please'));
+	check('noreply message still wakes muse', await waitFor(() => cliCalls().length === 9, 3000));
+	check('noreply turn finishes', await waitFor(() => cliRecords().filter((record) => record.phase === 'end').length === 9, 3000));
+	await sleep(150);
+	check(
+		'NO_REPLY reply is not posted',
+		postedBodies.length === 8 && !postedBodies.some((body) => body.includes('NO_REPLY')),
+		JSON.stringify(postedBodies)
+	);
 
 	// Shutdown kills an in-flight muse-cli child.
 	endStream();
 	check('reconnects before shutdown check', await waitFor(() => afterValues.length === 4, 5000));
-	writeEvent(messageEvent(2, 'michael', 'slowsleeper task'));
+	writeEvent(messageEvent(3, 'michael', 'slowsleeper task'));
 	check(
 		'slow muse-cli turn started',
 		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('slowsleeper')), 3000)
