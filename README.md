@@ -607,16 +607,19 @@ join is the baseline and only newer messages are unread.
   1: `paneId`, `kind` (`released`, `expired` or `superseded`), `event`,
   optional `sessionId`, `model`, `cwd`, `seq` and `updatedAt`. The bridge
   ignores missing directories, malformed files, unknown versions/kinds,
-  signals older than `CHAT_BRIDGE_RECOVERY_MAX_SIGNAL_AGE_MS` (default 300000),
-  and signals whose session no longer matches the listed pane. For a matching
+  signals older than `CHAT_BRIDGE_RECOVERY_MAX_SIGNAL_AGE_MS` (default 300000)
+  unless the pane and session id still match (a first-seen aged signal after a
+  bridge outage is accepted), and signals whose session no longer matches the
+  listed pane. For a matching
   pane, recovery runs asynchronously per agent (never blocking the main room
   loop): it closes only that pane (never its tab), creates a fresh tab with
   `--workspace <id>` and the preserved cwd, starts the same agent name and
   mandatory same `--model` (a null model is refused rather than starting the
   default), then verifies the fresh agent is on the new pane, in the preserved
   workspace, has a new session log with at most
-  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, shows the model
-  footer, and passes an identity check with its own token (`/api/me`). Only
+  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, exact session-log
+  model equality, a visible model footer (display name only), and passes an
+  identity check with its own token (`/api/me`). Only
   after the handover prompt is accepted does it reset the agent's pending outbox
   entries to replay once (dropping every id `<= lastDeliveredMessageId`, then
   clearing delivery probe and stale auto-post baseline). The handover uses the

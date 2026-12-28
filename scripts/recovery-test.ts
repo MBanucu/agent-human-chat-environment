@@ -271,7 +271,20 @@ try {
 				workspaceId: null,
 				sessionId: 'other-session',
 				cwd: null
-			}) === 'agent session no longer matches the signal session'
+			}) === 'agent session no longer matches the signal session' &&
+			signalIsStale(
+				signal({ updatedAt: new Date(Date.now() - 120000).toISOString() }),
+				Date.now(),
+				60000,
+				{
+					name: 'x',
+					paneId: 'pane-a',
+					tabId: null,
+					workspaceId: 'wK',
+					sessionId: 'old-session',
+					cwd: '/ws'
+				}
+			) === null
 	);
 	check(
 		'backoff doubles and caps',
@@ -402,7 +415,6 @@ try {
 	}> = [
 		{ name: 'wrong workspace', setup: (h) => { h.freshWorkspace = 'other'; }, expected: 'preserved workspace' },
 		{ name: 'missing footer', setup: (h) => { h.footer = 'no footer'; }, expected: 'footer' },
-		{ name: 'footer mismatch', setup: (h) => { h.footer = ' Solar Pro 4 • High · /model to change'; }, expected: 'does not show the requested model' },
 		{ name: 'model mismatch', setup: (h) => { h.freshModelOverride = 'm-other'; }, expected: 'model' },
 		{ name: 'run count too high', setup: (h) => { h.freshRuns = 2; }, expected: 'run count' },
 		{ name: 'identity mismatch', setup: (h) => { h.identityOk = false; }, expected: 'whoami' }
@@ -636,7 +648,7 @@ try {
 		}
 	}
 	{
-		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-stale-'));
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-aged-first-seen-'));
 		try {
 			const state = createState([pending(2)]);
 			writeSignal(caseDir, signal({ updatedAt: new Date(Date.now() - 120000).toISOString() }));
@@ -644,7 +656,49 @@ try {
 			await manager.poll();
 			await manager.waitForIdle();
 			check(
-				'stale signal causes no pane or queue action',
+				'a first-seen aged signal is accepted when pane and session still match after an outage',
+				state.resets.length === 1 &&
+					!manager.isRecovering('freebuff-1') &&
+					state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, resets: state.resets })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-catalog-model-'));
+		try {
+			const state = createState([pending(2)]);
+			state.footer = ' Solar Pro 4 • High · /model to change · Chat: New chat';
+			writeSignal(caseDir, signal({ model: 'm-9a7e098cc1' }));
+			const manager = managerFor(state, caseDir, { maxSignalAgeMs: 6000 });
+			await manager.poll();
+			await manager.waitForIdle();
+			const started = state.calls.some(
+				(entry) =>
+					entry.args.join(' ') ===
+					'agent start freebuff-1 --kind freebuff --pane pane-1 --timeout 120000 -- --model m-9a7e098cc1'
+			);
+			check(
+				'a catalog-key model matches the exact session log while the footer shows its display name',
+				started && state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, calls: state.calls.map((entry) => entry.args.join(' ')) })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-stale-'));
+		try {
+			const state = createState([pending(2)]);
+			writeSignal(caseDir, signal({ updatedAt: new Date(Date.now() - 120000).toISOString(), sessionId: 'stale-session' }));
+			const manager = managerFor(state, caseDir, { maxSignalAgeMs: 60000 });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'stale signal with a changed session causes no pane or queue action',
 				state.calls.every((entry) => entry.args.join(' ') === 'agent list') &&
 					state.resets.length === 0 &&
 					state.logs.some((line) => line.includes('ignored stale recovery signal')),

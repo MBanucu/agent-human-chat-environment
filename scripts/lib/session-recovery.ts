@@ -190,9 +190,13 @@ export function signalIsStale(
 ): string | null {
 	const updatedAt = Date.parse(signal.updatedAt);
 	if (!Number.isFinite(updatedAt)) return 'invalid updatedAt';
-	if (now - updatedAt > maxAgeMs) return 'signal is older than the recovery window';
+	const sessionMatches =
+		Boolean(signal.sessionId) && Boolean(agent?.sessionId) && agent?.sessionId === signal.sessionId;
 	if (signal.sessionId && agent?.sessionId && agent.sessionId !== signal.sessionId) {
 		return 'agent session no longer matches the signal session';
+	}
+	if (now - updatedAt > maxAgeMs && !sessionMatches) {
+		return 'signal is older than the recovery window';
 	}
 	return null;
 }
@@ -783,14 +787,8 @@ export class RecoveryManager {
 							this.options.herdrTimeoutMs
 						);
 						const footer = read.ok ? parseFooterModel(read.stdout) : null;
-						const footerMatches =
-							footer !== null &&
-							(footer.toLowerCase() === record.model.toLowerCase() ||
-								footer.toLowerCase().includes(record.model.toLowerCase()));
 						if (!footer) {
 							reason = 'model footer not visible on the fresh pane';
-						} else if (!footerMatches) {
-							reason = `model footer ${footer} does not show the requested model ${record.model}`;
 						} else {
 							const identity = await this.host.verifyIdentity(record.name);
 							if (!identity.ok) {
