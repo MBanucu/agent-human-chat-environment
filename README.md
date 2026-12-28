@@ -540,9 +540,16 @@ join is the baseline and only newer messages are unread.
   freebuff chat transcript under
   `~/.config/manicode/projects/<project>/chats/<session>/chat-messages.json`
   (override the projects directory with `FREEBUFF_PROJECTS_DIR`), consumes each
-  new AI message in transcript order, posts its `text` blocks before the last
-  `tool` block as intermediate messages as soon as they are written (reasoning
-  blocks are ignored and already posted blocks are not repeated), extracts the
+  new AI message in transcript order, queues its `text` blocks before the last
+  `tool` block and flushes them as one labelled, timestamped intermediate
+  progress message per batch (reasoning blocks are ignored and already posted
+  blocks are not repeated). A batch stays queued for 30 seconds from its first
+  block; newer blocks never extend the window. It also flushes at once when the
+  turn ends or the final answer is ready, on an explicit @mention of another
+  participant, on an error, blocker or risky/irreversible step, and when adding
+  a block would pass the room message size limit (an oversized single block is
+  split into ordered chunks below the limit). A pending batch is dropped when
+  the room is cleared. It extracts the
   final `text` blocks after the last `tool` block, strips trailing `[no-reply]`
   markers and marker-only text blocks from a real answer so the answer still
   posts, skips error or empty completions, skips final answers that are only
@@ -569,6 +576,8 @@ join is the baseline and only newer messages are unread.
   `CHAT_BRIDGE_PROMPT_TIMEOUT_MS`),
   `CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS` for how long a completed transcript
   entry without final text is re-polled before it is skipped (default 3000),
+  `CHAT_BRIDGE_INTERMEDIATE_BATCH_MS` for the intermediate batch window
+  (default 30000; 0 flushes as soon as a batch is read),
   `CHAT_BRIDGE_SESSION_POLL_MS` for the transcript poll interval and
   `CHAT_BRIDGE_PROMPT_SUBMIT_TIMEOUT_MS` for each immediate prompt submission
   (default 30000). The bridge authenticates its own room polling with the first

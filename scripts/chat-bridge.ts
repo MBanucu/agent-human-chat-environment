@@ -84,6 +84,19 @@ const AUTO_POST_EMPTY_GRACE_MS = Number(
 	process.env.CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS ?? 3000
 );
 const SESSION_POLL_MS = Number(process.env.CHAT_BRIDGE_SESSION_POLL_MS ?? 1000);
+// Intermediate transcript blocks are batched per agent: the window starts at the
+// first queued block of a batch and is not extended by newer blocks.
+const INTERMEDIATE_BATCH_MS = (() => {
+	const raw = process.env.CHAT_BRIDGE_INTERMEDIATE_BATCH_MS;
+	if (raw === undefined || raw.trim() === '') return 30_000;
+	const value = Number(raw);
+	return Number.isFinite(value) && value >= 0 ? Math.floor(value) : 30_000;
+})();
+// Intermediate blocks that mention another participant or report an error,
+// blocker, or risky/irreversible step flush at once instead of waiting for the
+// batch window. A false positive only flushes a batch early.
+const INTERMEDIATE_URGENT_PATTERN =
+	/\b(?:error|errors|failed|failing|failure|blocker|blocked|exception|traceback|irreversible|destructive|risk|risky|force[- ]?push(?:ed|ing)?|delete|deleting|deleted|drop\s+table|truncate|overwrite|overwriting|deploy|deploying|deployed|deployment|merge|merging|merged|rollback|revert|reverting|reverted)\b/i;
 const RETRY_BASE_MS = Number(process.env.CHAT_BRIDGE_RETRY_BASE_MS ?? 2000);
 const RETRY_MAX_MS = Number(process.env.CHAT_BRIDGE_RETRY_MAX_MS ?? 60000);
 const CONFIRM_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_CONFIRM_TIMEOUT_MS ?? 300000);
@@ -516,6 +529,56 @@ async function postAgentMessage(
 	return null;
 }
 
+type PendingIntermediate = {
+	blockKey: string;
+	text: string;
+	// Local queue time of the block. The batch window starts at the first
+	// pending block and newer blocks never move it.
+	queuedAt: number;
+	// Already posted chunks of an oversized single block, so a retry does not
+	// post the same chunk twice.
+	sentChunks: number;
+};
+
+function hasOtherMention(text: string, authorName: string): boolean {
+	const mention = /(?:^|[^A-Za-z0-9_.-])@([A-Za-z0-9][A-Za-z0-9_-]*)/g;
+	for (const match of text.matchAll(mention)) {
+		const mentioned = match[1];
+		if (mentioned && mentioned.toLowerCase() !== authorName.toLowerCase()) return true;
+	}
+	return false;
+}
+
+function isUrgentIntermediate(text: string, authorName: string): boolean {
+	return hasOtherMention(text, authorName) || INTERMEDIATE_URGENT_PATTERN.test(text);
+}
+
+function formatIntermediateBatch(blocks: PendingIntermediate[]): string {
+	const count = blocks.length;
+	const header = `[intermediate progress update — ${count} block${count === 1 ? '' : 's'}]`;
+	const parts = blocks.map(
+		(block) => `[${new Date(block.queuedAt).toISOString()}]\n${block.text}`
+	);
+	return [header, ...parts].join('\n\n');
+}
+
+function splitChatText(text: string): string[] {
+	const chunks: string[] = [];
+	let rest = text;
+	while (rest.length > MAX_CHAT_MESSAGE_LENGTH) {
+		let cut = rest.lastIndexOf('\n', MAX_CHAT_MESSAGE_LENGTH);
+		if (cut < Math.floor(MAX_CHAT_MESSAGE_LENGTH / 2)) {
+			cut = rest.lastIndexOf(' ', MAX_CHAT_MESSAGE_LENGTH);
+		}
+		if (cut < Math.floor(MAX_CHAT_MESSAGE_LENGTH / 2)) cut = MAX_CHAT_MESSAGE_LENGTH;
+		const chunk = rest.slice(0, cut).trimEnd();
+		if (chunk) chunks.push(chunk);
+		rest = rest.slice(cut).trimStart();
+	}
+	if (rest.length > 0) chunks.push(rest);
+	return chunks;
+}
+
 async function autoPostAnswer(
 	name: string,
 	roomId: string,
@@ -527,13 +590,99 @@ async function autoPostAnswer(
 	if (!AUTO_POST_ENABLED) return true;
 	const deadline = Date.now() + AUTO_POST_TIMEOUT_MS;
 	let emptySince: number | null = null;
+	const pendingIntermediates: PendingIntermediate[] = [];
+	// Blocks stay queued until their batch posts successfully, so a failed post
+	// retries without queueing the same transcript block twice.
+	const queuedBlocks = new Set<string>();
+
+	const dropPending = (reason: string): void => {
+		if (pendingIntermediates.length === 0) return;
+		log(
+			`dropped ${pendingIntermediates.length} pending intermediate block(s) for ${name} in #${roomSlug}: ${reason}`
+		);
+		for (const block of pendingIntermediates) baseline.postedTextBlocks.add(block.blockKey);
+		pendingIntermediates.length = 0;
+		queuedBlocks.clear();
+	};
+
+	const flushPendingIntermediates = async (reason: string): Promise<boolean> => {
+		if (pendingIntermediates.length === 0) return true;
+		let flushed = 0;
+		while (pendingIntermediates.length > 0) {
+			// Group as many pending blocks as fit in one room message.
+			const group: PendingIntermediate[] = [];
+			for (const block of pendingIntermediates) {
+				if (
+					group.length > 0 &&
+					formatIntermediateBatch([...group, block]).length > MAX_CHAT_MESSAGE_LENGTH
+				) {
+					break;
+				}
+				group.push(block);
+			}
+			const batchText = formatIntermediateBatch(group);
+			let failed = false;
+			if (group.length === 1 && batchText.length > MAX_CHAT_MESSAGE_LENGTH) {
+				// A single block larger than the room limit is split into chunks.
+				const block = group[0]!;
+				const chunks = splitChatText(batchText);
+				while (block.sentChunks < chunks.length) {
+					const postedId = await postAgentMessage(
+						name,
+						roomId,
+						roomSlug,
+						chunks[block.sentChunks]!,
+						'intermediate'
+					);
+					if (postedId === null) {
+						failed = true;
+						break;
+					}
+					block.sentChunks += 1;
+				}
+			} else {
+				const postedId = await postAgentMessage(
+					name,
+					roomId,
+					roomSlug,
+					batchText,
+					'intermediate'
+				);
+				if (postedId === null) failed = true;
+			}
+			if (failed) {
+				log(
+					`intermediate batch flush failed for ${name} in #${roomSlug}; kept ${pendingIntermediates.length} block(s) pending`
+				);
+				break;
+			}
+			for (const block of group) {
+				baseline.postedTextBlocks.add(block.blockKey);
+				const index = pendingIntermediates.findIndex(
+					(entry) => entry.blockKey === block.blockKey
+				);
+				if (index !== -1) pendingIntermediates.splice(index, 1);
+			}
+			flushed += group.length;
+		}
+		if (flushed > 0) {
+			saveState();
+			log(
+				`flushed intermediate batch for ${name} in #${roomSlug} (${flushed} block(s), reason=${reason}, still pending=${pendingIntermediates.length})`
+			);
+		}
+		return pendingIntermediates.length === 0;
+	};
+
 	for (;;) {
 		const activeRoom = rooms.find((room) => room.id === roomId);
 		if (!activeRoom || (activeRoom.cleared_at ?? null) !== roomClearedAt) {
+			dropPending('room was cleared');
 			log(`skipped auto-post for ${name} in #${roomSlug}: room was cleared`);
 			return true;
 		}
 		for (const intermediate of readFreebuffIntermediateMessages(name, null, baseline)) {
+			if (queuedBlocks.has(intermediate.blockKey)) continue;
 			if (await agentAlreadyReplied(name, roomId, afterMessageId, intermediate.text)) {
 				baseline.postedTextBlocks.add(intermediate.blockKey);
 				log(
@@ -541,23 +690,52 @@ async function autoPostAnswer(
 				);
 				continue;
 			}
-			const postedId = await postAgentMessage(name, roomId, roomSlug, intermediate.text, 'intermediate');
-			if (postedId !== null) baseline.postedTextBlocks.add(intermediate.blockKey);
+			const queuedAt = Date.now();
+			// Flush the current batch early if adding this block would exceed the room limit.
+			if (
+				pendingIntermediates.length > 0 &&
+				formatIntermediateBatch([
+					...pendingIntermediates,
+					{ blockKey: intermediate.blockKey, text: intermediate.text, queuedAt, sentChunks: 0 }
+				]).length > MAX_CHAT_MESSAGE_LENGTH
+			) {
+				await flushPendingIntermediates('size-cap');
+			}
+			pendingIntermediates.push({
+				blockKey: intermediate.blockKey,
+				text: intermediate.text,
+				queuedAt,
+				sentChunks: 0
+			});
+			queuedBlocks.add(intermediate.blockKey);
+			log(
+				`queued intermediate block ${intermediate.blockKey} for ${name} in #${roomSlug} (${pendingIntermediates.length} pending)`
+			);
+			if (isUrgentIntermediate(intermediate.text, name)) {
+				await flushPendingIntermediates('urgent');
+			}
+		}
+		const batchStart = pendingIntermediates[0]?.queuedAt;
+		if (batchStart !== undefined && Date.now() - batchStart >= INTERMEDIATE_BATCH_MS) {
+			await flushPendingIntermediates('timer');
 		}
 		const result = readFreebuffTurnResult(name, null, baseline);
 		if (result.status === 'answer') {
 			baseline.aiMessageIds.add(result.messageId);
 			if (await agentAlreadyReplied(name, roomId, afterMessageId, result.text)) {
+				dropPending('agent already replied');
 				log(
 					`skipped auto-post for ${name} in #${roomSlug}: agent already replied after message ${afterMessageId}`
 				);
 				return true;
 			}
+			await flushPendingIntermediates('final-answer');
 			await postAgentMessage(name, roomId, roomSlug, result.text);
 			return true;
 		}
 		if (result.status === 'error') {
 			baseline.aiMessageIds.add(result.messageId);
+			await flushPendingIntermediates('turn-error');
 			log(
 				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} ended with an error`
 			);
@@ -567,6 +745,7 @@ async function autoPostAnswer(
 			if (emptySince === null) emptySince = Date.now();
 			if (Date.now() - emptySince >= AUTO_POST_EMPTY_GRACE_MS) {
 				baseline.aiMessageIds.add(result.messageId);
+				await flushPendingIntermediates('turn-end');
 				log(
 					`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} has no final text`
 				);
@@ -577,12 +756,14 @@ async function autoPostAnswer(
 		}
 		if (result.status === 'no-reply') {
 			baseline.aiMessageIds.add(result.messageId);
+			await flushPendingIntermediates('turn-end');
 			log(
 				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} marked no-reply`
 			);
 			return true;
 		}
 		if (Date.now() >= deadline) {
+			await flushPendingIntermediates('turn-end-timeout');
 			log(`auto-post timed out waiting for ${name} in #${roomSlug}`);
 			return false;
 		}
