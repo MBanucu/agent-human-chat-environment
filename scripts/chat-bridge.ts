@@ -119,6 +119,8 @@ type AutoPostJob = {
 	afterMessageId: number;
 };
 
+type PendingAutoPost = Omit<AutoPostJob, 'baseline'>;
+
 type HerdrStateSnapshot = {
 	kind: string;
 	status: string;
@@ -149,6 +151,7 @@ const outbox = new Map<string, Map<number, OutboxEntry>>();
 const pumpChains = new Map<string, Promise<void>>();
 const autoPostChains = new Map<string, Promise<void>>();
 const autoPostBaselines = new Map<string, FreebuffSessionBaseline>();
+const pendingAutoPosts = new Map<string, PendingAutoPost>();
 const cursors = new Map<string, number>();
 const clearMarkers = new Map<string, string | null>();
 let rooms: Room[] = [];
@@ -272,6 +275,7 @@ function loadState(): void {
 			cleared?: unknown;
 			outbox?: unknown;
 			autoPost?: unknown;
+			pendingAutoPosts?: unknown;
 		};
 		if (state.cursors && typeof state.cursors === 'object') {
 			for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
@@ -297,8 +301,34 @@ function loadState(): void {
 			}
 		}
 		loadAutoPostBaselines(state.autoPost);
+		loadPendingAutoPosts(state.pendingAutoPosts);
 	} catch {
 		// first run
+	}
+}
+
+function loadPendingAutoPosts(raw: unknown): void {
+	if (!raw || typeof raw !== 'object') return;
+	for (const [agentName, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (!value || typeof value !== 'object') continue;
+		const record = value as Record<string, unknown>;
+		if (
+			typeof record.roomId !== 'string' ||
+			typeof record.roomSlug !== 'string' ||
+			!Number.isInteger(record.afterMessageId)
+		) {
+			continue;
+		}
+		const roomClearedAt =
+			record.roomClearedAt === null || typeof record.roomClearedAt === 'string'
+				? record.roomClearedAt
+				: null;
+		pendingAutoPosts.set(agentName, {
+			roomId: record.roomId,
+			roomSlug: record.roomSlug,
+			roomClearedAt,
+			afterMessageId: record.afterMessageId as number
+		});
 	}
 }
 
@@ -347,6 +377,7 @@ function saveState(): void {
 					])
 				),
 				autoPost: serializeAutoPostBaselines(),
+				pendingAutoPosts: Object.fromEntries(pendingAutoPosts),
 				updatedAt: new Date().toISOString()
 			},
 			null,
@@ -492,15 +523,15 @@ async function autoPostAnswer(
 	roomClearedAt: string | null,
 	baseline: FreebuffSessionBaseline,
 	afterMessageId: number
-): Promise<void> {
-	if (!AUTO_POST_ENABLED) return;
+): Promise<boolean> {
+	if (!AUTO_POST_ENABLED) return true;
 	const deadline = Date.now() + AUTO_POST_TIMEOUT_MS;
 	let emptySince: number | null = null;
 	for (;;) {
 		const activeRoom = rooms.find((room) => room.id === roomId);
 		if (!activeRoom || (activeRoom.cleared_at ?? null) !== roomClearedAt) {
 			log(`skipped auto-post for ${name} in #${roomSlug}: room was cleared`);
-			return;
+			return true;
 		}
 		for (const intermediate of readFreebuffIntermediateMessages(name, null, baseline)) {
 			if (await agentAlreadyReplied(name, roomId, afterMessageId, intermediate.text)) {
@@ -520,17 +551,17 @@ async function autoPostAnswer(
 				log(
 					`skipped auto-post for ${name} in #${roomSlug}: agent already replied after message ${afterMessageId}`
 				);
-				return;
+				return true;
 			}
 			await postAgentMessage(name, roomId, roomSlug, result.text);
-			return;
+			return true;
 		}
 		if (result.status === 'error') {
 			baseline.aiMessageIds.add(result.messageId);
 			log(
 				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} ended with an error`
 			);
-			return;
+			return true;
 		}
 		if (result.status === 'empty') {
 			if (emptySince === null) emptySince = Date.now();
@@ -539,7 +570,7 @@ async function autoPostAnswer(
 				log(
 					`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} has no final text`
 				);
-				return;
+				return true;
 			}
 			await sleep(SESSION_POLL_MS);
 			continue;
@@ -549,11 +580,11 @@ async function autoPostAnswer(
 			log(
 				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} marked no-reply`
 			);
-			return;
+			return true;
 		}
 		if (Date.now() >= deadline) {
 			log(`auto-post timed out waiting for ${name} in #${roomSlug}`);
-			return;
+			return false;
 		}
 		await sleep(SESSION_POLL_MS);
 	}
@@ -577,7 +608,7 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 		})
 		.then(async () => {
 			try {
-				await autoPostAnswer(
+				const settled = await autoPostAnswer(
 					name,
 					job.roomId,
 					job.roomSlug,
@@ -585,6 +616,17 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 					job.baseline,
 					job.afterMessageId
 				);
+				// Keep the persisted job on timeout so a restart can retry it.
+				const pending = pendingAutoPosts.get(name);
+				if (
+					settled &&
+					pending !== undefined &&
+					pending.roomId === job.roomId &&
+					pending.roomClearedAt === job.roomClearedAt &&
+					pending.afterMessageId === job.afterMessageId
+				) {
+					pendingAutoPosts.delete(name);
+				}
 			} catch (error: unknown) {
 				log(`auto-post error for ${name} in #${job.roomSlug}: ${errorMessage(error)}`);
 			} finally {
@@ -720,9 +762,19 @@ function markEntryDelivered(name: string, entry: OutboxEntry): void {
 	const pending = outbox.get(name);
 	pending?.delete(entry.messageId);
 	if (pending && pending.size === 0) outbox.delete(name);
+	const baseline = autoPostBaselines.get(name);
+	if (baseline && AUTO_POST_ENABLED) {
+		pendingAutoPosts.set(name, {
+			roomId: entry.roomId,
+			roomSlug: entry.roomSlug,
+			roomClearedAt: entry.roomClearedAt,
+			afterMessageId: entry.messageId
+		});
+	}
+	// Persist the pending auto-post job before the turn can finish so a
+	// restart during the turn can still post the answer.
 	saveState();
 	log(`prompt confirmed for ${name} with message id ${entry.messageId}`);
-	const baseline = autoPostBaselines.get(name);
 	if (baseline) {
 		scheduleAutoPost(name, {
 			roomId: entry.roomId,
@@ -1016,6 +1068,22 @@ async function reconcileClearMarkers(): Promise<void> {
 	saveState();
 }
 
+function resumePendingAutoPosts(): void {
+	for (const [name, job] of [...pendingAutoPosts.entries()]) {
+		const baseline = autoPostBaselines.get(name);
+		if (!agents.includes(name) || !baseline) {
+			pendingAutoPosts.delete(name);
+			log(`dropped stale pending auto-post for ${name} in #${job.roomSlug}`);
+			saveState();
+			continue;
+		}
+		log(
+			`resuming pending auto-post for ${name} in #${job.roomSlug} after message ${job.afterMessageId}`
+		);
+		scheduleAutoPost(name, { ...job, baseline });
+	}
+}
+
 async function main(): Promise<void> {
 	if (FIXED_AGENTS !== null) {
 		agents = FIXED_AGENTS.slice();
@@ -1050,6 +1118,7 @@ async function main(): Promise<void> {
 	await reconcileClearMarkers();
 	saveState();
 	clearForRooms(rooms);
+	resumePendingAutoPosts();
 	log(`bridge started rooms=${rooms.map((room) => `#${room.slug}`).join(',')} agents=${agents.join(',')}`);
 	for (;;) {
 		refreshAgents();
