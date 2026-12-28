@@ -115,7 +115,7 @@ const server = createServer((req, res) => {
 			try {
 				text = (JSON.parse(raw) as { body?: string }).body ?? '';
 			} catch {
-				text = '';
+				// keep empty text for a malformed body
 			}
 			postedBodies.push(text);
 			res.writeHead(200, { 'content-type': 'application/json' });
