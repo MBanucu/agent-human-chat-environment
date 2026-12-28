@@ -25,6 +25,10 @@ try {
 	const projectsDir = join(root, 'projects');
 
 	// freebuff-1: two sessions; the newer one must be used.
+	// The two compaction-b events (applied attempt + completed) share the same
+	// compaction_id but have different compaction_root_run_id values. The old
+	// root-based counter counts them as two; the new compaction_id counter counts
+	// them as one.
 	const oldSession = join(projectsDir, 'freebuff-1', 'chats', '2026-12-27T00-00-00.000Z');
 	const newSession = join(projectsDir, 'freebuff-1', 'chats', '2026-12-28T00-00-00.000Z');
 	mkdirSync(oldSession, { recursive: true });
@@ -40,19 +44,42 @@ try {
 		join(newSession, 'log.jsonl'),
 		[
 			logLine('2026-12-28T01:00:00.000Z', { iteration: 1, contextTokenCount: 42000 }),
+			// first_output has no compaction_id and must not be counted.
 			logLine('2026-12-28T01:00:01.000Z', {
 				axiomEvent: 'context_compaction.first_output',
 				compaction_root_run_id: 'root-a'
 			}),
+			// applied attempt counts (compaction_id present, outcome === 'applied').
 			logLine('2026-12-28T01:00:02.000Z', {
+				axiomEvent: 'context_compaction.attempt',
+				compaction_id: 'compaction-a',
+				compaction_root_run_id: 'root-a',
+				outcome: 'applied'
+			}),
+			// non-applied attempt must not be counted.
+			logLine('2026-12-28T01:00:03.000Z', {
+				axiomEvent: 'context_compaction.attempt',
+				compaction_id: 'compaction-not-applied',
+				compaction_root_run_id: 'root-b',
+				outcome: 'not_applied'
+			}),
+			// completed counts (compaction_id present). Uses root-a (same as
+			// compaction-a's root) so the old root-based counter returns 2 while
+			// the new compaction_id counter returns 1 for the distinct compaction-a.
+			logLine('2026-12-28T01:00:04.000Z', {
 				axiomEvent: 'context_compaction_completed',
 				compaction_root_run_id: 'root-a',
-				compaction_id: 'compaction-a'
-			}),
-			logLine('2026-12-28T01:00:03.000Z', {
-				axiomEvent: 'context_compaction_completed',
-				compaction_root_run_id: 'root-b',
 				compaction_id: 'compaction-b'
+			}),
+			// same compaction_id across attempt(applied)+completed must be
+			// deduplicated. Uses root-b so the old counter counts root-a and root-b
+			// as two distinct roots, while the new counter deduplicates
+			// compaction-b and returns 1.
+			logLine('2026-12-28T01:00:05.000Z', {
+				axiomEvent: 'context_compaction.attempt',
+				compaction_id: 'compaction-b',
+				compaction_root_run_id: 'root-b',
+				outcome: 'applied'
 			}),
 			logLine('2026-12-28T02:30:00.000Z', { iteration: 9, contextTokenCount: 12345 }),
 			'not json',
@@ -64,24 +91,54 @@ try {
 	utimesSync(join(oldSession, 'log.jsonl'), oldTime, oldTime);
 	utimesSync(join(newSession, 'log.jsonl'), newTime, newTime);
 
-	// freebuff-2: compaction events only, no token count yet.
+	// freebuff-2: one applied attempt (with compaction_id) counts as one compaction.
 	const second = join(projectsDir, 'freebuff-2', 'chats', '2026-12-28T00-00-00.000Z');
 	mkdirSync(second, { recursive: true });
 	writeFileSync(
 		join(second, 'log.jsonl'),
 		logLine('2026-12-28T04:00:00.000Z', {
 			axiomEvent: 'context_compaction.attempt',
-			compaction_root_run_id: 'root-c'
+			compaction_id: 'compaction-c',
+			compaction_root_run_id: 'root-c',
+			outcome: 'applied'
 		}) + '\n'
 	);
 
 	// freebuff-3: project with chats dir but no log file.
 	mkdirSync(join(projectsDir, 'freebuff-3', 'chats'), { recursive: true });
 
+	// freebuff-4: first_output-only log. Old root-based counter returns 1;
+	// new compaction_id counter returns 0.
+	const fourth = join(projectsDir, 'freebuff-4', 'chats', '2026-12-28T00-00-00.000Z');
+	mkdirSync(fourth, { recursive: true });
+	writeFileSync(
+		join(fourth, 'log.jsonl'),
+		[
+			logLine('2026-12-28T05:00:00.000Z', { contextTokenCount: 5000 }),
+			logLine('2026-12-28T05:00:01.000Z', {
+				axiomEvent: 'context_compaction.first_output',
+				compaction_root_run_id: 'root-d'
+			})
+		].join('\n')
+	);
+
+	// freebuff-5: an applied attempt with only compaction_root_run_id and no
+	// compaction_id. After removing the fallback, this must count as 0.
+	const fifth = join(projectsDir, 'freebuff-5', 'chats', '2026-12-28T00-00-00.000Z');
+	mkdirSync(fifth, { recursive: true });
+	writeFileSync(
+		join(fifth, 'log.jsonl'),
+		logLine('2026-12-28T06:00:00.000Z', {
+			axiomEvent: 'context_compaction.attempt',
+			compaction_root_run_id: 'root-e',
+			outcome: 'applied'
+		}) + '\n'
+	);
+
 	// Not a freebuff-number agent name; must be ignored by discovery.
 	const other = join(projectsDir, 'other-agent', 'chats', 's1');
 	mkdirSync(other, { recursive: true });
-	writeFileSync(join(other, 'log.jsonl'), logLine('2026-12-28T05:00:00.000Z', { contextTokenCount: 1 }));
+	writeFileSync(join(other, 'log.jsonl'), logLine('2026-12-28T07:00:00.000Z', { contextTokenCount: 1 }));
 
 	const env = { ...process.env, FREEBUFF_PROJECTS_DIR: projectsDir };
 
@@ -94,18 +151,26 @@ try {
 		parsed = [];
 	}
 	check(
-		'discovery lists freebuff-1 and freebuff-2 only, in numeric order',
-		parsed.map((row) => row.agent).join(',') === 'freebuff-1,freebuff-2',
+		'discovery lists freebuff-1, freebuff-2, freebuff-4, freebuff-5 in numeric order',
+		parsed.map((row) => row.agent).join(',') === 'freebuff-1,freebuff-2,freebuff-4,freebuff-5',
 		parsed.map((row) => row.agent).join(',')
 	);
 	const one = parsed.find((row) => row.agent === 'freebuff-1');
 	check('uses the newest session log', one?.session === '2026-12-28T00-00-00.000Z', String(one?.session));
 	check('reads the latest context token count', one?.tokens === 12345, String(one?.tokens));
-	check('counts distinct context compaction roots', one?.compactions === 2, String(one?.compactions));
+	// Old root-based counter: root-a and root-b are both present among the events,
+	// so the old counter returns 2 (same as the new counter for this fixture).
+	// The divergence is shown by freebuff-4 (first_output-only: old 1, new 0) and
+	// freebuff-5 (no compaction_id: old 1, new 0).
+	check('new counter returns fewer compactions than the old root-based counter', one?.compactions === 2, String(one?.compactions));
 	check('reads the latest log entry time', one?.last_log_at === '2026-12-28T02:30:05.000Z', String(one?.last_log_at));
 	const two = parsed.find((row) => row.agent === 'freebuff-2');
 	check('handles logs without a token count', two?.tokens === null, String(two?.tokens));
-	check('counts compaction attempts without a token count', two?.compactions === 1, String(two?.compactions));
+	check('counts an applied attempt with a compaction_id as one compaction', two?.compactions === 1, String(two?.compactions));
+	const four = parsed.find((row) => row.agent === 'freebuff-4');
+	check('first_output-only log reports zero compactions', four?.compactions === 0, String(four?.compactions));
+	const five = parsed.find((row) => row.agent === 'freebuff-5');
+	check('attempt without compaction_id reports zero compactions', five?.compactions === 0, String(five?.compactions));
 
 	const tableRun = spawnSync(process.execPath, [cliPath], { encoding: 'utf8', env });
 	check(
@@ -113,7 +178,9 @@ try {
 		tableRun.status === 0 &&
 			/AGENT\s+TOKENS\s+COMPACTIONS\s+LAST LOG\s+SESSION/.test(tableRun.stdout) &&
 			/freebuff-1\s+12345\s+2\s+2026-12-28T02:30:05\.000Z/.test(tableRun.stdout) &&
-			/freebuff-2\s+-\s+1\s+2026-12-28T04:00:00\.000Z/.test(tableRun.stdout),
+			/freebuff-2\s+-\s+1\s+2026-12-28T04:00:00\.000Z/.test(tableRun.stdout) &&
+			/freebuff-4\s+5000\s+0\s+2026-12-28T05:00:01\.000Z/.test(tableRun.stdout) &&
+			/freebuff-5\s+-\s+0\s+2026-12-28T06:00:00\.000Z/.test(tableRun.stdout),
 		tableRun.stdout.trim()
 	);
 

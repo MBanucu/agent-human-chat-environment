@@ -82,18 +82,28 @@ export function readContextStatus(projectsDir: string, agent: string): ContextSt
 		if (!data || typeof data !== 'object') continue;
 		const record = data as Record<string, unknown>;
 		if (typeof record.contextTokenCount === 'number') status.tokens = record.contextTokenCount;
-		const event = typeof record.axiomEvent === 'string' ? record.axiomEvent : '';
-		if (event.startsWith('context_compaction')) {
-			const root =
-				(typeof record.compaction_root_run_id === 'string' && record.compaction_root_run_id) ||
-				(typeof record.compaction_id === 'string' && record.compaction_id) ||
-				`${event}:${lastTimestamp ?? ''}`;
-			compactionRoots.add(root);
-		}
+		countCompactionEvent(record, compactionRoots);
 	}
 	status.compactions = compactionRoots.size;
 	status.last_log_at = lastTimestamp;
 	return status;
+}
+
+function countCompactionEvent(
+	record: Record<string, unknown>,
+	compactionRoots: Set<string>
+): void {
+	const event = typeof record.axiomEvent === 'string' ? record.axiomEvent : '';
+	if (!event.startsWith('context_compaction')) return;
+	if (event === 'context_compaction.first_output') return;
+	const compactionId = typeof record.compaction_id === 'string' && record.compaction_id
+		? record.compaction_id
+		: null;
+	if (compactionId === null) return;
+	if (event === 'context_compaction.attempt') {
+		if (record.outcome !== 'applied') return;
+	}
+	compactionRoots.add(compactionId);
 }
 
 /**
