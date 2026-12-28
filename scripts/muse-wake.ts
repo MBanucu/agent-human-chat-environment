@@ -121,6 +121,8 @@ function qualifies(message: Message): boolean {
 }
 
 let ROOM_ID = '';
+let roomGeneration = 0;
+const MAX_REPLY_CHARS = 8000;
 
 function buildPrompt(message: Message): string {
 	const author = message.author?.username ?? 'unknown';
@@ -128,7 +130,7 @@ function buildPrompt(message: Message): string {
 		`New message #${message.id} in #${ROOM_SLUG} from @${author}:`,
 		message.body ?? '',
 		'',
-		`Answer in this side chat; do not call post_message. Your completed reply is posted automatically to #${ROOM_SLUG} as ${MUSE_SELF}. Use the Agent Group Chat connector only to read or ack messages if needed. If no reply is needed, reply with NO_REPLY.`
+		`Answer in this side chat with one complete final message; do not send progress acknowledgements and do not call post_message. Your single final reply is posted automatically to #${ROOM_SLUG} as ${MUSE_SELF}. Use the Agent Group Chat connector only to read or ack messages if needed. If no reply is needed, reply with NO_REPLY.`
 	].join('\n');
 }
 
@@ -147,14 +149,29 @@ function isNoReply(text: string): boolean {
 	return normalized === '' || normalized === 'no_reply';
 }
 
-async function postReply(text: string): Promise<void> {
-	if (isNoReply(text)) {
-		log('muse replied NO_REPLY; nothing posted');
-		return;
+function splitReply(text: string): string[] {
+	const chunks: string[] = [];
+	let rest = text.trim();
+	while (rest.length > MAX_REPLY_CHARS) {
+		let cut = rest.lastIndexOf('\n', MAX_REPLY_CHARS);
+		if (cut < MAX_REPLY_CHARS / 2) cut = rest.lastIndexOf(' ', MAX_REPLY_CHARS);
+		if (cut < MAX_REPLY_CHARS / 2) cut = MAX_REPLY_CHARS;
+		const head = rest.slice(0, cut).trimEnd();
+		if (head !== '') chunks.push(head);
+		rest = rest.slice(cut).trimStart();
+	}
+	if (rest !== '') chunks.push(rest);
+	return chunks;
+}
+
+async function postChunk(text: string, generation: number): Promise<boolean> {
+	if (generation !== roomGeneration || stopping) {
+		log('room cleared; reply dropped');
+		return false;
 	}
 	if (!ROOM_ID) {
 		log('no room id for reply post');
-		return;
+		return false;
 	}
 	const token = readToken();
 	const rid = encodeURIComponent(ROOM_ID);
@@ -163,6 +180,10 @@ async function postReply(text: string): Promise<void> {
 	const ackUrl = `${BASE_URL}/api/rooms/${rid}/acks`;
 	const clientMessageId = randomUUID();
 	for (let attempt = 0; attempt < 4; attempt++) {
+		if (generation !== roomGeneration || stopping) {
+			log('room cleared; reply dropped');
+			return false;
+		}
 		const lock = await fetch(lockUrl, {
 			method: 'POST',
 			headers: { ...auth, 'content-type': 'application/json' },
@@ -170,17 +191,14 @@ async function postReply(text: string): Promise<void> {
 		});
 		if (lock.status === 409) {
 			log('room archived or unavailable; reply not posted');
-			return;
+			return false;
 		}
 		if (!lock.ok) {
 			log(`post lock failed: HTTP ${lock.status}`);
-			return;
+			return false;
 		}
 		const data = (await lock.json()) as { posted?: boolean; unread?: { id?: number }[] };
-		if (data.posted) {
-			log('muse reply posted');
-			return;
-		}
+		if (data.posted) return true;
 		const unread = Array.isArray(data.unread) ? data.unread : [];
 		await fetch(lockUrl, { method: 'DELETE', headers: auth }).catch(() => {});
 		if (unread.length > 0) {
@@ -198,6 +216,22 @@ async function postReply(text: string): Promise<void> {
 		}
 	}
 	log('muse reply not posted after retries');
+	return false;
+}
+
+async function postReply(text: string, generation: number): Promise<void> {
+	if (isNoReply(text)) {
+		log('muse replied NO_REPLY; nothing posted');
+		return;
+	}
+	const chunks = splitReply(text);
+	for (let index = 0; index < chunks.length; index++) {
+		const posted = await postChunk(chunks[index], generation);
+		if (!posted) return;
+		if (index < chunks.length - 1) log(`muse reply part ${index + 1}/${chunks.length} posted`);
+	}
+	if (chunks.length > 1) log(`muse reply posted in ${chunks.length} parts`);
+	else log('muse reply posted');
 }
 
 let queued: Message[] = [];
@@ -215,6 +249,7 @@ function enqueue(message: Message): void {
 
 function runTurn(message: Message): void {
 	inFlight = true;
+	const generation = roomGeneration;
 	const args = ['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)];
 	log(`waking muse for message #${message.id}`);
 	let settled = false;
@@ -256,12 +291,16 @@ function runTurn(message: Message): void {
 				finish(`muse-cli exited ${code}: ${stderr.trim()}`);
 				return;
 			}
+			if (generation !== roomGeneration) {
+				finish('room cleared; reply dropped');
+				return;
+			}
 			const reply = extractReply(stdout);
 			if (reply === null) {
 				finish('muse-cli send finished (no parsable reply)');
 				return;
 			}
-			void postReply(reply)
+			void postReply(reply, generation)
 				.catch((error: unknown) =>
 					log('reply post failed:', error instanceof Error ? error.message : String(error))
 				)
@@ -362,7 +401,9 @@ async function main(): Promise<void> {
 				() => {
 					state.last_id = 0;
 					saveState(state);
+					roomGeneration += 1;
 					queued = [];
+					if (activeChild) activeChild.kill('SIGTERM');
 					log('room cleared; cursor reset');
 				}
 			);

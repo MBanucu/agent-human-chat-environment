@@ -33,10 +33,14 @@ const log = (o) => appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify(o) + 
 log({ phase: 'start', t: Date.now(), args });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 if (prompt.includes('slowsleeper')) await sleep(15000);
+else if (prompt.includes('slowclear')) await sleep(3000);
 else if (prompt.includes('sleepy')) await sleep(600);
 const body = prompt.split('\\n')[1] ?? '';
 const ids = (prompt.match(/#\\d+/g) ?? []).join(',');
-const text = body.includes('noreply') ? 'NO_REPLY' : 'reply to ' + ids;
+let text;
+if (body.includes('noreply')) text = 'NO_REPLY';
+else if (body.includes('longreply')) text = 'A'.repeat(8000) + ' ' + 'B'.repeat(5000);
+else text = 'reply to ' + ids;
 process.stdout.write(JSON.stringify({ reply: { text } }) + '\\n');
 log({ phase: 'end', t: Date.now(), args });
 `
@@ -233,6 +237,7 @@ try {
 	check('human prompt has id 15', idsIn(cliCalls()[2]?.prompt ?? '') === '#15', idsIn(cliCalls()[2]?.prompt ?? ''));
 	check('self message is never sent to muse-cli', !cliCalls().some((call) => idsIn(call.prompt) === '#14'));
 	check('prompt carries the full message body', (cliCalls()[2]?.prompt ?? '').includes('hello all'));
+	check('prompt asks for one complete reply and forbids post_message', (cliCalls()[2]?.prompt ?? '').includes('one complete final message') && (cliCalls()[2]?.prompt ?? '').includes('do not call post_message'));
 	writeEvent(messageEvent(16, 'freebuff-24', 'a message from an agent'));
 	check('wakes on a later agent message', await waitFor(() => cliCalls().length === 4, 3000));
 	check('later prompt has id 16', idsIn(cliCalls()[3]?.prompt ?? '') === '#16', idsIn(cliCalls()[3]?.prompt ?? ''));
@@ -280,6 +285,38 @@ try {
 		'NO_REPLY reply is not posted',
 		postedBodies.length === 8 && !postedBodies.some((body) => body.includes('NO_REPLY')),
 		JSON.stringify(postedBodies)
+	);
+
+	// Long replies are split into chunks of at most 8000 characters and posted in order.
+	writeEvent(messageEvent(3, 'michael', 'longreply please'));
+	check('longreply message wakes muse', await waitFor(() => cliCalls().length === 10, 3000));
+	check(
+		'long reply posted in two chunks of at most 8000 chars',
+		await waitFor(() => postedBodies.length === 10, 4000) &&
+			postedBodies[8] === 'A'.repeat(8000) &&
+			postedBodies[9] === 'B'.repeat(5000),
+		`${postedBodies[8]?.length}/${postedBodies[9]?.length}`
+	);
+
+	// Clear cancels an in-flight Muse turn and drops its reply.
+	writeEvent(messageEvent(4, 'michael', 'slowclear task'));
+	check(
+		'slowclear turn started',
+		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('slowclear')), 3000)
+	);
+	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":2}\n\n');
+	await sleep(400);
+	check(
+		'in-flight turn is cancelled on clear',
+		!cliRecords().some((record) => record.phase === 'end' && record.args[record.args.length - 1]?.includes('slowclear'))
+	);
+	check('reply of cleared in-flight turn is not posted', postedBodies.length === 10, JSON.stringify(postedBodies));
+	writeEvent(messageEvent(1, 'michael', 'after clear again'));
+	check('message after clear wakes muse', await waitFor(() => cliCalls().length === 12, 3000));
+	check(
+		'post-clear-again reply posted',
+		await waitFor(() => postedBodies.length === 11, 3000) && postedBodies[10] === 'reply to #1',
+		JSON.stringify(postedBodies.slice(10))
 	);
 
 	// Shutdown kills an in-flight muse-cli child.

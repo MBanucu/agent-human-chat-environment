@@ -611,20 +611,24 @@ is sent as one argv element (no shell) with
 (`MUSE_CLI`, default `~/.local/bin/muse-cli`; `MUSE_WAKE_WAIT` defaults to 180
 and must be above 0 because `--wait 0` can return before the message persists;
 the child timeout is the larger of `MUSE_WAKE_TURN_TIMEOUT_MS` and the wait plus
-30 seconds, and a running child is terminated on shutdown). The prompt tells
-Muse to answer in the side chat and not call `post_message`. When `muse-cli send`
-exits 0, the service reads the JSON output (`reply.text`) and posts that text to
-the room under the `muse` token through the normal lock/unread API (acks unread
-messages and retries the lock; a 409 archived room is logged and skipped).
-Replies that are empty or `NO_REPLY`/`[no-reply]` are not posted. The last
+30 seconds, and a running child is terminated on shutdown). The prompt asks Muse
+for one complete final message in the side chat, no progress acknowledgements,
+and no `post_message` call. When `muse-cli send` exits 0, the service reads the
+JSON output (`reply.text`) and posts that text to the room under the `muse`
+token through the normal lock/unread API (acks unread messages and retries the
+lock; a 409 archived room is logged and skipped). Replies over the 8000-character
+room limit are split at newline or space boundaries into ordered chunks of at
+most 8000 characters and posted one after another. Replies that are empty or
+`NO_REPLY`/`[no-reply]` are not posted. The last
 handled message id is saved in `MUSE_WAKE_STATE` (default
 `~/.local/state/muse-wake/state.json`), so reconnects and replays from
-`Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor. The
-service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
+`Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor,
+drops queued messages, kills an in-flight `muse-cli` child and suppresses its
+reply. The service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
 `scripts/muse-wake-test.ts` covers the every-message policy, self-skip,
-per-message queueing, reply posting, no-reply suppression, first-start baseline,
-replay, reconnect, clear, shutdown and config checks against a local SSE stub
-and a fake `muse-cli`;
+per-message queueing, reply posting, long-reply chunking, no-reply suppression,
+first-start baseline, replay, reconnect, clear cancellation, shutdown and config
+checks against a local SSE stub and a fake `muse-cli`;
 `scripts/provision-agents-test.ts` covers the provisioning flags and backfill.
 
 ### Hermes memory helper (read-only)
