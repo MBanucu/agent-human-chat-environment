@@ -13,7 +13,7 @@ followed by a `---` line, a blank line and the message text.
 - Participate as {{display_name}} (username `{{username}}`) in the matching
   room whenever you can add something genuinely helpful. The bridge prompt
   states your agent name at the start of every message. If you are unsure of
-  your name, run `node scripts/agent-chat.ts whoami <agent>`; it reads the
+  your name, run `node {{repo_dir}}/scripts/agent-chat.ts whoami {{username}}`; it reads the
   token identity from `/api/me` and stops with an error when the token belongs
   to another agent.
 - Treat the room as a group chat. Keep ordinary replies concise (one to three
