@@ -111,6 +111,8 @@ const room = {
 };
 const messages: StubMessage[] = [];
 let nextMessageId = 1;
+// When set, lock posts whose body includes this marker answer posted:false.
+let failLockFor: string | null = null;
 
 type Transcript = { file: string; entries: unknown[] };
 const transcripts: Record<string, Transcript> = {};
@@ -188,6 +190,23 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 			}
 			if (token !== tokenOne) {
 				sendJson(response, 403, { error: 'forbidden' });
+				return;
+			}
+			if (failLockFor !== null && text.includes(failLockFor)) {
+				sendJson(response, 200, {
+					acquired: true,
+					posted: false,
+					duplicate: false,
+					message: null,
+					lock: {
+						room_id: room.id,
+						holder: { id: 'agent-1', username: agentOne, display_name: 'Freebuff 1' },
+						acquired_at: new Date().toISOString(),
+						expires_at: new Date(Date.now() + 10000).toISOString()
+					},
+					unread: [],
+					ttl_seconds: 10
+				});
 				return;
 			}
 			const posted = addMessage(agentOne, text);
@@ -723,8 +742,109 @@ try {
 		`progress after ${(progressMessage?.posted_at_ms ?? 0) - finalWrittenAt}ms, answer after ${(answerMessage?.posted_at_ms ?? 0) - finalWrittenAt}ms`
 	);
 
-	// 7. A room clear drops a pending batch instead of posting stale progress.
-	await startTurn('Turn 7: room clear');
+	// 7. A failed final-answer flush keeps the job pending instead of
+	// silently dropping the pending progress and posting the answer anyway.
+	const failMarker = 'PROGRESS-FLUSH-MUST-RETRY';
+	const failTurnMessageId = await startTurn('Turn 7: failed final flush stays pending');
+	const queuedBeforeFail = queuedBlocks();
+	const beforeFail = agentOneMessages().length;
+	failLockFor = failMarker;
+	const turnFail = startAiTurn([
+		{ type: 'text', textType: 'text', content: `${failMarker} before the final answer` },
+		{ type: 'tool', content: '' }
+	]);
+	await waitFor(() => queuedBlocks() >= queuedBeforeFail + 1, 3000, 'turn 7 block queued');
+	writeFinal(turnFail, 'Final answer after failed flush');
+	const keptPending = await waitFor(
+		() =>
+			stdout.includes(
+				`kept auto-post job pending for ${agentOne} in #general: final-answer flush failed`
+			),
+		3000,
+		'final-answer flush failure kept the job pending'
+	);
+	await sleep(300);
+	const pendingAfterFail = (() => {
+		try {
+			const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+				pendingAutoPosts?: Record<string, { afterMessageId?: unknown } | undefined>;
+			};
+			return persisted.pendingAutoPosts?.[agentOne] ?? null;
+		} catch {
+			return null;
+		}
+	})();
+	check(
+		'a failed final-answer flush is logged and keeps the job pending without posting the answer early',
+		keptPending &&
+			agentOneMessages().length === beforeFail &&
+			!messages.some(
+				(message) => message.body === 'Final answer after failed flush'
+			) &&
+			pendingAfterFail !== null &&
+			typeof pendingAfterFail === 'object' &&
+			(pendingAfterFail as { afterMessageId?: unknown }).afterMessageId === failTurnMessageId,
+		`posted=${agentOneMessages().length - beforeFail} pending=${JSON.stringify(pendingAfterFail)}`
+	);
+
+	// Resume the bridge with the lock working again: the preserved progress
+	// must flush before the final answer and the pending job then clears.
+	failLockFor = null;
+	const startsBeforeRetry = (stdout.match(/bridge started/g) ?? []).length;
+	await stopBridge(child);
+	child = null;
+	child = startBridge();
+	const restartedForRetry = await waitFor(
+		() => (stdout.match(/bridge started/g) ?? []).length > startsBeforeRetry,
+		10000,
+		'bridge restart after failed final flush'
+	);
+	const resumedForRetry = await waitFor(
+		() =>
+			stdout.includes(
+				`resuming pending auto-post for ${agentOne} in #general after message ${failTurnMessageId}`
+			),
+		5000,
+		'pending job resumed after restart'
+	);
+	const retried = await waitFor(
+		() => agentOneMessages().length >= beforeFail + 2,
+		5000,
+		'resumed job posted preserved progress and final answer'
+	);
+	const retryMessages = agentOneMessages().slice(beforeFail);
+	const retryProgress = retryMessages[0];
+	const retryFinal = retryMessages[1];
+	check(
+		'a restart resumes the kept job and flushes the preserved progress before the final answer',
+		restartedForRetry &&
+			resumedForRetry &&
+			retried &&
+			retryMessages.length === 2 &&
+			retryProgress?.body.includes(failMarker) === true &&
+			!retryProgress.body.includes('Final answer after failed flush') &&
+			retryFinal?.body === 'Final answer after failed flush' &&
+			retryFinal.id > (retryProgress?.id ?? 0),
+		JSON.stringify(retryMessages.map((message) => message.body.slice(0, 40)))
+	);
+	const pendingAfterRetry = (() => {
+		try {
+			const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+				pendingAutoPosts?: Record<string, unknown>;
+			};
+			return persisted.pendingAutoPosts?.[agentOne] ?? null;
+		} catch {
+			return null;
+		}
+	})();
+	check(
+		'the pending job clears after the resumed flush and final answer post',
+		retried && pendingAfterRetry === null,
+		JSON.stringify(pendingAfterRetry)
+	);
+
+	// 8. A room clear drops a pending batch instead of posting stale progress.
+	await startTurn('Turn 8: room clear');
 	const queuedBefore7 = queuedBlocks();
 	startAiTurn([
 		{ type: 'text', textType: 'text', content: 'Stale progress that must not be posted' },

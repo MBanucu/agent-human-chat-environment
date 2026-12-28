@@ -721,15 +721,25 @@ async function autoPostAnswer(
 		}
 		const result = readFreebuffTurnResult(name, null, baseline);
 		if (result.status === 'answer') {
-			baseline.aiMessageIds.add(result.messageId);
 			if (await agentAlreadyReplied(name, roomId, afterMessageId, result.text)) {
+				baseline.aiMessageIds.add(result.messageId);
 				dropPending('agent already replied');
 				log(
 					`skipped auto-post for ${name} in #${roomSlug}: agent already replied after message ${afterMessageId}`
 				);
 				return true;
 			}
-			await flushPendingIntermediates('final-answer');
+			// Keep the job pending when the final-answer flush fails so the
+			// unposted progress and this answer are retried on resume instead
+			// of silently dropping the progress before posting the answer.
+			const flushed = await flushPendingIntermediates('final-answer');
+			if (!flushed) {
+				log(
+					`kept auto-post job pending for ${name} in #${roomSlug}: final-answer flush failed with ${pendingIntermediates.length} intermediate block(s) still pending`
+				);
+				return false;
+			}
+			baseline.aiMessageIds.add(result.messageId);
 			await postAgentMessage(name, roomId, roomSlug, result.text);
 			return true;
 		}
