@@ -73,7 +73,7 @@ writeFileSync(
 				paneId: 'pane-1',
 				cwd: workspaceDir,
 				workspaceId: 'wK',
-				model: 'm-test'
+				model: 'DeepSeek V4.1 Flash'
 			}
 		]
 	}),
@@ -235,7 +235,7 @@ try {
 			kind: 'released',
 			event: 'released_session',
 			sessionId: 'old-session',
-			model: 'm-test',
+			model: 'DeepSeek V4.1 Flash',
 			cwd: workspaceDir,
 			seq: 2,
 			updatedAt: new Date().toISOString()
@@ -266,7 +266,7 @@ try {
 	check(
 		'fresh session keeps the agent name and model',
 		lines.includes(
-			`agent start ${agentName} --kind freebuff --pane pane-2 --timeout 120000 -- --model m-test`
+			`agent start ${agentName} --kind freebuff --pane pane-2 --timeout 120000 -- --model DeepSeek V4.1 Flash`
 		),
 		lines.find((line) => line.startsWith('agent start ')) ?? ''
 	);

@@ -116,6 +116,22 @@ export const DEFAULT_RECOVERY_OPTIONS: Omit<RecoveryOptions, 'signalsDir'> = {
 	maxFreshRuns: 1
 };
 
+// Same precedence as the lifecycle plugin, with the bridge-specific override
+// first, so a non-Nix start never splits the two sides.
+export function resolveRecoveryDir(
+	env: Record<string, string | undefined>,
+	home: string
+): string {
+	const explicit = env.CHAT_BRIDGE_RECOVERY_DIR?.trim();
+	if (explicit) return explicit;
+	const shared = env.FREEBUFF_LIFECYCLE_RECOVERY_DIR?.trim();
+	if (shared) return shared;
+	const stateDir = env.HERDR_PLUGIN_STATE_DIR?.trim();
+	if (stateDir) return join(stateDir, 'recovery');
+	const stateHome = env.XDG_STATE_HOME?.trim() || join(home, '.local', 'state');
+	return join(stateHome, 'herdr', 'plugins', 'mbanucu.freebuff-lifecycle', 'recovery');
+}
+
 const RECOVERY_KINDS = new Set<RecoveryKind>(['released', 'expired', 'superseded']);
 
 function asString(value: unknown): string | null {
@@ -449,7 +465,7 @@ export class RecoveryManager {
 
 	async poll(): Promise<void> {
 		const signals = loadRecoverySignals(this.options.signalsDir);
-		if (!signals.length) return;
+		if (!signals.length && this.records.size === 0) return;
 		const listed = await this.host.runHerdr(['agent', 'list'], this.options.herdrTimeoutMs);
 		if (!listed.ok) return;
 		const agents = parseRecoveryAgents(listed.stdout);
@@ -497,20 +513,75 @@ export class RecoveryManager {
 				this.host.log(`recovery signal ${signal.kind} detected for ${name} on pane ${signal.paneId}`);
 				this.host.saveState();
 			}
-			if (record.alerted && record.attempts >= this.options.maxAttempts) continue;
+			if (record.attempts >= this.options.maxAttempts) continue;
 			if (now < record.nextAttemptAt) continue;
-			this.inFlight.add(name);
-			const task = this.recover(agent, signal, record)
-				.catch((error: unknown) => {
-					this.host.log(`recovery task error for ${name}: ${errorMessage(error)}`);
-				})
-				.finally(() => {
-					this.inFlight.delete(name);
-					this.tasks.delete(task);
-					this.host.saveState();
-				});
-			this.tasks.add(task);
-			void task;
+			this.scheduleRecovery(agent, signal, record);
+		}
+		// Persisted records drive retries and the final alert on their own: a
+		// released signal that was dismissed, removed or aged out must never leave
+		// the outbox paused silently before maxAttempts is reached.
+		for (const [name, record] of [...this.records.entries()]) {
+			if (this.inFlight.has(name)) continue;
+			if (now < record.nextAttemptAt) continue;
+			if (record.attempts >= this.options.maxAttempts) {
+				if (!record.alerted) this.scheduleAlert(record);
+				continue;
+			}
+			const agent = agents.find((entry) => entry.name === name) ?? syntheticAgent(record);
+			const current = loadRecoverySignals(this.options.signalsDir).find(
+				(signal) => `${signal.paneId}:${signal.seq}:${signal.kind}` === record.key
+			);
+			this.scheduleRecovery(agent, current ?? signalFromRecord(record), record);
+		}
+	}
+
+	private scheduleRecovery(
+		agent: HerdrRecoveryAgent,
+		signal: RecoverySignal,
+		record: RecoveryRecord
+	): void {
+		this.inFlight.add(record.name);
+		const task = this.recover(agent, signal, record)
+			.catch((error: unknown) => {
+				this.host.log(`recovery task error for ${record.name}: ${errorMessage(error)}`);
+			})
+			.finally(() => {
+				this.inFlight.delete(record.name);
+				this.tasks.delete(task);
+				this.host.saveState();
+			});
+		this.tasks.add(task);
+		void task;
+	}
+
+	private scheduleAlert(record: RecoveryRecord): void {
+		this.inFlight.add(record.name);
+		const task = this.sendFailureAlert(record)
+			.catch((error: unknown) => {
+				this.host.log(`recovery alert task error for ${record.name}: ${errorMessage(error)}`);
+			})
+			.finally(() => {
+				this.inFlight.delete(record.name);
+				this.tasks.delete(task);
+				this.host.saveState();
+			});
+		this.tasks.add(task);
+		void task;
+	}
+
+	private async sendFailureAlert(record: RecoveryRecord): Promise<void> {
+		try {
+			await this.host.postAlert(
+				record.name,
+				`[bridge] Automatic recovery for @${record.name} failed after ${record.attempts} attempts (${record.kind} on pane ${record.paneId}): ${record.lastError ?? 'unknown error'}. Queued messages are preserved and paused; manual owner attention needed.`
+			);
+			record.alerted = true;
+		} catch (alertError: unknown) {
+			// Leave alerted false so the persisted record tries the one alert
+			// again after backoff instead of losing it.
+			record.nextAttemptAt =
+				this.host.now() + recoveryBackoffMs(record.attempts, this.options.backoffBaseMs, this.options.backoffMaxMs);
+			this.host.log(`recovery alert for ${record.name} failed: ${errorMessage(alertError)}`);
 		}
 	}
 
@@ -658,15 +729,8 @@ export class RecoveryManager {
 				`recovery attempt ${record.attempts} for ${name} failed (${signal.kind}): ${record.lastError}`
 			);
 			if (record.attempts >= options.maxAttempts && !record.alerted) {
-				record.alerted = true;
-				try {
-					await this.host.postAlert(
-						name,
-						`[bridge] Automatic recovery for @${name} failed after ${record.attempts} attempts (${signal.kind} on pane ${signal.paneId}): ${record.lastError}. Queued messages are preserved and paused; manual owner attention needed.`
-					);
-				} catch (alertError: unknown) {
-					this.host.log(`recovery alert for ${name} failed: ${errorMessage(alertError)}`);
-				}
+				await this.sendFailureAlert(record);
+				if (record.alerted) record.nextAttemptAt = 0;
 			}
 		}
 	}
@@ -722,7 +786,6 @@ export class RecoveryManager {
 						const footerMatches =
 							footer !== null &&
 							(footer.toLowerCase() === record.model.toLowerCase() ||
-								/^m-/.test(record.model) ||
 								footer.toLowerCase().includes(record.model.toLowerCase()));
 						if (!footer) {
 							reason = 'model footer not visible on the fresh pane';
@@ -761,6 +824,22 @@ function syntheticAgent(record: RecoveryRecord): HerdrRecoveryAgent {
 		workspaceId: record.workspaceId,
 		sessionId: record.sessionId,
 		cwd: record.cwd
+	};
+}
+
+function signalFromRecord(record: RecoveryRecord): RecoverySignal {
+	const parts = record.key.split(':');
+	const parsedSeq = Number(parts[1]);
+	return {
+		version: 1,
+		paneId: record.paneId,
+		kind: record.kind,
+		event: 'recovery_record',
+		sessionId: record.sessionId,
+		model: record.model,
+		cwd: record.cwd,
+		seq: Number.isFinite(parsedSeq) ? parsedSeq : 0,
+		updatedAt: new Date().toISOString()
 	};
 }
 

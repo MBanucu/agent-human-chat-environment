@@ -180,7 +180,7 @@ async function main(): Promise<void> {
 		const name = args[2] ?? '';
 		const agent = state.agents.find((entry) => entry.name === name);
 		const model = agent?.model ?? 'Unknown Model';
-		process.stdout.write(` DeepSeek ${model} • High · /model to change · Chat: New chat\n`);
+		process.stdout.write(` ${model} • High · /model to change · Chat: New chat\n`);
 		return;
 	}
 

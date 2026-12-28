@@ -57,7 +57,7 @@ import {
 	type FreebuffPromptBaseline,
 	type FreebuffSessionBaseline
 } from './lib/freebuff-session.ts';
-import { RecoveryManager } from './lib/session-recovery.ts';
+import { RecoveryManager, resolveRecoveryDir } from './lib/session-recovery.ts';
 
 const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
@@ -88,15 +88,7 @@ const AUTO_POST_EMPTY_GRACE_MS = Number(
 );
 const SESSION_POLL_MS = Number(process.env.CHAT_BRIDGE_SESSION_POLL_MS ?? 1000);
 const RECOVERY_ENABLED = process.env.CHAT_BRIDGE_RECOVERY !== '0';
-const RECOVERY_DIR =
-	process.env.CHAT_BRIDGE_RECOVERY_DIR?.trim() ||
-	join(
-		process.env.XDG_STATE_HOME?.trim() || join(homedir(), '.local', 'state'),
-		'herdr',
-		'plugins',
-		'mbanucu.freebuff-lifecycle',
-		'recovery'
-	);
+const RECOVERY_DIR = resolveRecoveryDir(process.env, homedir());
 const RECOVERY_MAX_ATTEMPTS = Number(process.env.CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS ?? 3);
 const RECOVERY_BACKOFF_BASE_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_BACKOFF_BASE_MS ?? 5000);
 const RECOVERY_BACKOFF_MAX_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS ?? 60000);

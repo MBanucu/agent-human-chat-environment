@@ -599,8 +599,11 @@ join is the baseline and only newer messages are unread.
   running turn and sessions below the threshold get no reminder.
 - Automatic recovery of released Freebuff sessions: the bridge reads typed
   signal files published by the lifecycle plugin's v2 consumer in the shared
-  recovery directory `${XDG_STATE_HOME:-~/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery`
-  (`CHAT_BRIDGE_RECOVERY_DIR` overrides it). Each file follows contract version
+  recovery directory. Both sides resolve it in the same order:
+  `CHAT_BRIDGE_RECOVERY_DIR`, else `FREEBUFF_LIFECYCLE_RECOVERY_DIR`, else
+  `$HERDR_PLUGIN_STATE_DIR/recovery`, else
+  `${XDG_STATE_HOME:-~/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery`.
+  Each file follows contract version
   1: `paneId`, `kind` (`released`, `expired` or `superseded`), `event`,
   optional `sessionId`, `model`, `cwd`, `seq` and `updatedAt`. The bridge
   ignores missing directories, malformed files, unknown versions/kinds,
@@ -619,14 +622,20 @@ join is the baseline and only newer messages are unread.
   clearing delivery probe and stale auto-post baseline). The handover uses the
   persisted last room and last delivered id, lists queued ids and rooms, and
   discloses missing persisted state (plus one #general notice) or a stale
-  snapshot. Failed attempts leave the outbox untouched and paused for the whole
-  retry window; retries back off exponentially
+  snapshot. Persisted recovery records drive retries and the final alert on
+  their own, so a signal removed by dismissal, missing after restart or aged
+  past the window never leaves an agent paused silently: recovery completes,
+  clears, or reaches the alert. Failed attempts leave the outbox untouched and
+  paused for the whole retry window; retries back off exponentially
   (`CHAT_BRIDGE_RECOVERY_BACKOFF_BASE_MS`, default 5000; cap
   `CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS`, default 60000), retry state persists in
   bridge state, and after `CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS` (default 3) the
-  bridge posts one alert and keeps that agent paused. The signal file is
-  removed after success only when unchanged (same pane/kind/seq/updatedAt), so
-  a newer replacement signal survives. Set `CHAT_BRIDGE_RECOVERY=0` to disable.
+  bridge posts one alert and keeps that agent paused. A failed alert post is
+  retried from the record without replaying recovery attempts. The signal file
+  is removed after success only when unchanged (same pane/kind/seq/updatedAt),
+  so a newer replacement signal survives. The bridge must be deployed before or
+  together with the plugin PR that stops sending its own Enter for released
+  sessions; set `CHAT_BRIDGE_RECOVERY=0` to disable recovery.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
   resets that room's cursor to 0, archives and reinstalls clean workspaces and

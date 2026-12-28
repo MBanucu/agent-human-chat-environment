@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic checks for automatic recovery of released Freebuff sessions.
 // Uses only scratch directories and an in-memory herdr host.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -14,6 +14,7 @@ import {
 	parseFooterModel,
 	parseRecoveryAgents,
 	recoveryBackoffMs,
+	resolveRecoveryDir,
 	signalIsStale,
 	type HerdrRecoveryAgent,
 	type RecoveryFreshSession,
@@ -37,7 +38,7 @@ function signal(overrides: Partial<RecoverySignal> = {}): RecoverySignal {
 		kind: 'released',
 		event: 'released_session',
 		sessionId: 'old-session',
-		model: 'm-1',
+		model: 'DeepSeek V4.1 Flash',
 		cwd: '/ws/freebuff-1',
 		seq: 2,
 		updatedAt: new Date().toISOString(),
@@ -73,6 +74,8 @@ type HostState = {
 	resets: Array<{ name: string; cutoff: number | null; ids: number[] }>;
 	notices: string[];
 	alerts: string[];
+	alertAttempts: number;
+	alertFailures: number;
 	logs: string[];
 	onPrompt?: () => void;
 };
@@ -109,6 +112,8 @@ function createState(pending: RecoveryPendingEntry[] = []): HostState {
 		resets: [],
 		notices: [],
 		alerts: [],
+		alertAttempts: 0,
+		alertFailures: 0,
 		logs: []
 	};
 }
@@ -162,7 +167,7 @@ function createHost(state: HostState): RecoveryHost {
 			return ok('{"ok":true}');
 		}
 		if (args[0] === 'agent' && args[1] === 'read') {
-			const line = state.footer ?? ` DeepSeek ${state.freshModel ?? 'model'} • High · /model to change · Chat: New chat`;
+			const line = state.footer ?? ` ${state.freshModel ?? 'Unknown Model'} • High · /model to change · Chat: New chat`;
 			return ok(`${line}\n`);
 		}
 		if (args[0] === 'agent' && args[1] === 'prompt') {
@@ -202,6 +207,11 @@ function createHost(state: HostState): RecoveryHost {
 			state.notices.push(text);
 		},
 		postAlert: async (_name, text) => {
+			state.alertAttempts += 1;
+			if (state.alertFailures > 0) {
+				state.alertFailures -= 1;
+				throw new Error('alert endpoint temporarily unavailable');
+			}
 			state.alerts.push(text);
 		},
 		saveState: () => {},
@@ -277,6 +287,30 @@ try {
 		parsedAgents?.[0]?.workspaceId === 'wK' && parsedAgents?.[0]?.cwd === '/w'
 	);
 	check('footer parses the displayed model', parseFooterModel(' DeepSeek V4 • High · /model to change') === 'DeepSeek V4');
+	check(
+		'recovery directory precedence is shared by bridge and plugin',
+		resolveRecoveryDir(
+			{
+				CHAT_BRIDGE_RECOVERY_DIR: '/bridge',
+				FREEBUFF_LIFECYCLE_RECOVERY_DIR: '/shared',
+				HERDR_PLUGIN_STATE_DIR: '/state',
+				XDG_STATE_HOME: '/xdg'
+			},
+			'/home/u'
+		) === '/bridge' &&
+			resolveRecoveryDir(
+				{
+					FREEBUFF_LIFECYCLE_RECOVERY_DIR: '/shared',
+					HERDR_PLUGIN_STATE_DIR: '/state',
+					XDG_STATE_HOME: '/xdg'
+				},
+				'/home/u'
+			) === '/shared' &&
+			resolveRecoveryDir({ HERDR_PLUGIN_STATE_DIR: '/state', XDG_STATE_HOME: '/xdg' }, '/home/u') ===
+				'/state/recovery' &&
+			resolveRecoveryDir({ XDG_STATE_HOME: '/xdg' }, '/home/u') ===
+				'/xdg/herdr/plugins/mbanucu.freebuff-lifecycle/recovery'
+	);
 
 	const snapA = {
 		lastDeliveredMessageId: 4,
@@ -341,7 +375,7 @@ try {
 			);
 			check(
 				`${kind}: starts with the same required model`,
-				args.some((line) => line.startsWith('agent start freebuff-1 --kind freebuff --pane pane-1') && line.endsWith('-- --model m-1'))
+				args.some((line) => line.startsWith('agent start freebuff-1 --kind freebuff --pane pane-1') && line.endsWith('-- --model DeepSeek V4.1 Flash'))
 			);
 			check(
 				`${kind}: queue is reset once only after success with the delivered cutoff`,
@@ -368,6 +402,7 @@ try {
 	}> = [
 		{ name: 'wrong workspace', setup: (h) => { h.freshWorkspace = 'other'; }, expected: 'preserved workspace' },
 		{ name: 'missing footer', setup: (h) => { h.footer = 'no footer'; }, expected: 'footer' },
+		{ name: 'footer mismatch', setup: (h) => { h.footer = ' Solar Pro 4 • High · /model to change'; }, expected: 'does not show the requested model' },
 		{ name: 'model mismatch', setup: (h) => { h.freshModelOverride = 'm-other'; }, expected: 'model' },
 		{ name: 'run count too high', setup: (h) => { h.freshRuns = 2; }, expected: 'run count' },
 		{ name: 'identity mismatch', setup: (h) => { h.identityOk = false; }, expected: 'whoami' }
@@ -477,6 +512,125 @@ try {
 				'missing persisted room state is disclosed in the note and posted once',
 				state.notices.length === 1 && state.notices[0].includes('missing persisted room state')
 			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-removed-signal-'));
+		try {
+			const state = createState([pending(2)]);
+			state.failStart = true;
+			const path = writeSignal(caseDir, signal());
+			const manager = managerFor(state, caseDir, { maxAttempts: 3 });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'first failed attempt persists a recovery record',
+				manager.isRecovering('freebuff-1') && state.resets.length === 0 && existsSync(path)
+			);
+			unlinkSync(path);
+			state.failStart = false;
+			await sleep(5);
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'a signal removed during backoff never strands the record: the persisted record retries and completes',
+				state.resets.length === 1 &&
+					state.pending.length === 1 &&
+					!manager.isRecovering('freebuff-1') &&
+					state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, resets: state.resets })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-restart-missing-'));
+		try {
+			const state = createState([pending(2)]);
+			const manager = managerFor(state, caseDir, { maxAttempts: 3 });
+			manager.load({ 'freebuff-1': { key: 'pane-a:2:released', name: 'freebuff-1', kind: 'released', paneId: 'pane-a', workspaceId: 'wK', sessionId: 'old-session', model: 'DeepSeek V4.1 Flash', cwd: '/ws/freebuff-1', attempts: 0, nextAttemptAt: 0, alerted: false, noticePosted: false } });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'a record loaded after restart retries even with no signal file',
+				state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, resets: state.resets })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-restart-stale-'));
+		try {
+			const state = createState([pending(2)]);
+			writeSignal(caseDir, signal({ updatedAt: new Date(Date.now() - 120000).toISOString() }));
+			const manager = managerFor(state, caseDir, { maxAttempts: 3, maxSignalAgeMs: 60000 });
+			manager.load({ 'freebuff-1': { key: 'pane-a:2:released', name: 'freebuff-1', kind: 'released', paneId: 'pane-a', workspaceId: 'wK', sessionId: 'old-session', model: 'DeepSeek V4.1 Flash', cwd: '/ws/freebuff-1', attempts: 1, nextAttemptAt: 0, alerted: false, noticePosted: false } });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'a record loaded after restart still completes even when its signal is now stale',
+				state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, resets: state.resets })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-restart-alert-'));
+		try {
+			const state = createState([pending(2)]);
+			state.failStart = true;
+			const manager = managerFor(state, caseDir, { maxAttempts: 1 });
+			manager.load({ 'freebuff-1': { key: 'pane-a:2:released', name: 'freebuff-1', kind: 'released', paneId: 'pane-a', workspaceId: 'wK', sessionId: 'old-session', model: 'DeepSeek V4.1 Flash', cwd: '/ws/freebuff-1', attempts: 0, nextAttemptAt: 0, alerted: false, noticePosted: false } });
+			await manager.poll();
+			await manager.waitForIdle();
+			check(
+				'a record loaded after restart with no signal reaches the alert after max attempts',
+				state.alerts.length === 1 && state.resets.length === 0 && state.alertAttempts === 1,
+				JSON.stringify({ logs: state.logs, alerts: state.alerts })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-alert-retry-'));
+		try {
+			const state = createState([pending(2)]);
+			state.failStart = true;
+			state.alertFailures = 1;
+			writeSignal(caseDir, signal());
+			const manager = managerFor(state, caseDir, { maxAttempts: 1 });
+			await manager.poll();
+			await manager.waitForIdle();
+			const startsAfterFirst = state.calls.filter(
+				(entry) => entry.args.join(' ') === 'agent start freebuff-1 --kind freebuff --pane pane-1 --timeout 120000 -- --model DeepSeek V4.1 Flash'
+			).length;
+			check(
+				'failed alert post leaves alerted false and does not replay recovery',
+				state.alerts.length === 0 && state.alertAttempts === 1 && manager.isRecovering('freebuff-1') && state.resets.length === 0
+			);
+			await sleep(5);
+			await manager.poll();
+			await manager.waitForIdle();
+			const startsAfterRetry = state.calls.filter(
+				(entry) => entry.args.join(' ') === 'agent start freebuff-1 --kind freebuff --pane pane-1 --timeout 120000 -- --model DeepSeek V4.1 Flash'
+			).length;
+			check(
+				'a failed alert is retried from the persisted record and delivered once',
+				state.alerts.length === 1 && state.alertAttempts === 2 && startsAfterRetry === startsAfterFirst && startsAfterRetry === 1,
+				JSON.stringify({ alertAttempts: state.alertAttempts, alerts: state.alerts, logs: state.logs })
+			);
+			await sleep(5);
+			await manager.poll();
+			await manager.waitForIdle();
+			check('the delivered alert is not repeated on later polls', state.alertAttempts === 2 && state.alerts.length === 1);
 		} finally {
 			rmSync(caseDir, { recursive: true, force: true });
 		}
