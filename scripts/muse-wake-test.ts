@@ -192,7 +192,8 @@ const baseEnv: NodeJS.ProcessEnv = {
 	MUSE_CLI: fakeCli,
 	FAKE_CLI_LOG: cliLog,
 	FAKE_HISTORY: historyFile,
-	MUSE_WAKE_POLL_MS: '100'
+	MUSE_WAKE_POLL_MS: '100',
+	MUSE_WAKE_STABLE_MS: '150'
 };
 
 let wakeOut = '';
@@ -263,6 +264,21 @@ try {
 	}
 	check('handoff reply is posted from history', await waitFor(() => postedBodies.length === 2, 3000) && postedBodies[1] === 'handoff reply with no wake send', JSON.stringify(postedBodies));
 
+	// A still-streaming assistant message must not be posted as a fragment:
+	// history first shows a partial text, then the completed NO_REPLY.
+	{
+		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as { seq: number; role: string; message_id: string; text: string }[];
+		const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+		rows.push({ seq, role: 'assistant', message_id: `partial-${seq}`, text: 'NO_RE' });
+		writeFileSync(historyFile, JSON.stringify(rows));
+		await sleep(120);
+		const updated = JSON.parse(readFileSync(historyFile, 'utf8')) as typeof rows;
+		updated[updated.length - 1].text = 'NO_REPLY';
+		writeFileSync(historyFile, JSON.stringify(updated));
+	}
+	await sleep(600);
+	check('streaming fragment is not posted and completed NO_REPLY is suppressed', postedBodies.length === 2, JSON.stringify(postedBodies));
+
 	// Wake on every message from another author; muse's own messages are skipped.
 	writeEvent(messageEvent(13, 'hermes', 'no mention here'));
 	writeEvent(messageEvent(14, 'muse', 'my own reply'));
@@ -296,7 +312,7 @@ try {
 	const calls = cliCalls();
 	check(
 		'steering: burst sends go out immediately, not after previous replies',
-		calls.length >= 7 && calls[6] !== undefined && calls[4] !== undefined && calls[6].start - calls[4].start < 550,
+		calls.length >= 7 && calls[5] !== undefined && calls[4] !== undefined && calls[5].start - calls[4].start < 550,
 		calls.slice(4, 7).map((call) => `${call.start}`).join(' ')
 	);
 	check('sleepy replies posted in order', await waitFor(() => postedBodies.length === 8, 4000) && postedBodies.slice(5).join('|') === 'reply to #17|reply to #18|reply to #19', JSON.stringify(postedBodies));
