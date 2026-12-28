@@ -838,9 +838,9 @@ try {
 
 	// Hold the old-epoch job inside its intermediate auto-post HTTP call while
 	// the room is cleared and the new epoch's message reuses id 1.
-	let releaseHeldLock: (() => void) | null = null;
+	const heldLock: { release: (() => void) | null } = { release: null };
 	heldLockGate = new Promise<void>((resolve) => {
-		releaseHeldLock = resolve;
+		heldLock.release = resolve;
 	});
 	heldLockBody = 'Old epoch intermediate';
 	const lockCallsBeforeHeld = lockCalls;
@@ -918,7 +918,7 @@ try {
 
 	// Let the old-epoch job finish; it sees the clear and settles true. The
 	// newer pending job must stay in state because its roomClearedAt differs.
-	releaseHeldLock?.();
+	heldLock.release?.();
 	heldLockBody = null;
 	heldLockGate = null;
 	const oldEpochSettled = await waitFor(
