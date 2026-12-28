@@ -23,11 +23,69 @@ function usage(): void {
 		'  browsermcp.ts tab list',
 		'  browsermcp.ts goto https://example.com',
 		'  browsermcp.ts get text',
+		'  browsermcp.ts wait --text "Submit Application"   wait until text appears (preferred)',
+		'  browsermcp.ts wait 20s                            wait 20 seconds (unit required)',
+		'',
+		'Wait timing:',
+		'  wait takes a unit. Accepted forms: "wait 20s", "wait 20000ms", "wait 1m".',
+		'  A bare number is milliseconds: "wait 20000" is 20 seconds.',
+		'  A bare wait under 1000 ms is rejected; write the unit instead ("wait 20s").',
+		'  Prefer condition waits ("wait --text ...", "wait --url ...") over fixed times.',
 		'',
 		'Commands are passed to the `browser` tool of @browsermcp/mcp (see its help command for the full list).',
 		`The server runs on BROWSERMCP_HOST (default: ${host}) over SSH.`
 	];
 	console.error(lines.join('\n'));
+}
+
+type ParsedBatch = {
+	commands: string;
+	waits: { original: string; ms: number }[];
+};
+
+// Reads a wait line with a time value and, when needed, converts it to the milliseconds the browser tool expects.
+// Returns null for lines that are not a plain time wait (for example `wait --text "..."` or `wait <target>`).
+function parseWaitLine(line: string): { ms: number } | { error: string } | null {
+	const match = /^wait\s+(\d+(?:\.\d+)?)\s*(ms|s|m)?$/i.exec(line);
+	if (!match) return null;
+	const value = Number(match[1]);
+	const unit = match[2]?.toLowerCase();
+	if (unit === undefined && value < 1000) {
+		return {
+			error:
+				`browsermcp: "${line}" would wait ${value} ms, because wait takes milliseconds. ` +
+				`Use "wait ${value}s" for ${value} seconds, or wait --text "<text>" to wait for the page.`
+		};
+	}
+	let ms: number;
+	if (unit === 'm') ms = value * 60_000;
+	else if (unit === 's') ms = value * 1000;
+	else ms = value;
+	return { ms: Math.round(ms) };
+}
+
+function parseBatch(raw: string): ParsedBatch | { error: string } {
+	const lines = raw.split('\n');
+	const waits: { original: string; ms: number }[] = [];
+	const out: string[] = [];
+	for (const line of lines) {
+		const trimmed = line.trim();
+		const parsed = parseWaitLine(trimmed);
+		if (parsed && 'error' in parsed) return { error: parsed.error };
+		if (parsed) {
+			waits.push({ original: trimmed, ms: parsed.ms });
+			out.push(`wait ${parsed.ms}`);
+		} else {
+			out.push(line);
+		}
+	}
+	return { commands: out.join('\n'), waits };
+}
+
+function formatWait(ms: number): string {
+	if (ms >= 1000 && ms % 1000 === 0) return `${ms} ms (${ms / 1000} s)`;
+	if (ms >= 1000) return `${ms} ms (${(ms / 1000).toFixed(2).replace(/\.?0+$/, '')} s)`;
+	return `${ms} ms`;
 }
 
 const args = process.argv.slice(2);
@@ -40,7 +98,14 @@ if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
 	process.exit(2);
 }
 
-const commands = args.join(' ');
+const joined = args.join(' ');
+const batch = parseBatch(joined);
+if ('error' in batch) {
+	console.error(batch.error);
+	process.exit(2);
+}
+const commands = batch.commands;
+const waitNotes = batch.waits.map((wait) => `waited ${formatWait(wait.ms)} for "${wait.original}"`);
 const sshArgs = [
 	'-o',
 	'BatchMode=yes',
@@ -162,7 +227,8 @@ async function main(): Promise<void> {
 		.filter((part) => part.type === 'text' && typeof part.text === 'string')
 		.map((part) => part.text ?? '')
 		.join('\n');
-	finish(call.result?.isError ? 1 : 0, { text, isError: Boolean(call.result?.isError) });
+	const withWaits = waitNotes.length ? `${text}${text ? '\n' : ''}${waitNotes.join('\n')}` : text;
+	finish(call.result?.isError ? 1 : 0, { text: withWaits, isError: Boolean(call.result?.isError) });
 }
 
 main().catch((error: unknown) => {

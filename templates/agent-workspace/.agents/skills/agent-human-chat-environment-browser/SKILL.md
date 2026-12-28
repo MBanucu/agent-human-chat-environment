@@ -38,6 +38,19 @@ before exit so large outputs are not truncated through a pipe.
 - `npm run browsermcp get text` — read page text
 - `npm run browsermcp 'eval "() => document.title"'` — run a JavaScript expression
 - several lines in one batch: `npm run browsermcp $'tab list\nget text'`
+- wait for page text (preferred): `npm run browsermcp $'goto https://example.com\nwait --text "Submit Application"'`
+- wait a fixed time: `npm run browsermcp $'goto https://example.com\nwait 20s'`
+
+### Wait timing
+
+`wait` takes a unit. The wrapper accepts `wait 20s`, `wait 20000ms` and
+`wait 1m`, and converts them to milliseconds for the browser tool. A bare
+number is milliseconds: `wait 20000` means 20 seconds. A bare wait under
+1000 ms is rejected with an error, so a small number written as seconds cannot
+silently become a fraction of a second. Each wait prints the time it really
+waited, for example `waited 20000 ms (20 s) for "wait 20s"`. Prefer condition
+waits such as `wait --text "Submit Application"` or `wait --url .../apply`
+over fixed waits.
 
 The wrapper passes its arguments to the `browser` tool of `@browsermcp/mcp`
 (see its `help` command for the full command list). Exit codes: `0` on success,
