@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Checks for scripts/muse-wake.ts against a local SSE stub and a fake muse-cli:
-// first-start baseline, wake-on-all policy, self-skip, per-message queueing,
-// reply posting, no-reply suppression, replay, reconnect, clear, shutdown child
-// kill and config validation.
+// first-start baseline, wake-on-all policy, self-skip, realtime steering sends,
+// history-watched reply posting (including replies no wake send produced),
+// no-reply suppression, replay, reconnect, clear, shutdown and config
+// validation.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
@@ -20,28 +21,45 @@ const workDir = mkdtempSync(join(tmpdir(), 'muse-wake-test-'));
 const tokenFile = join(workDir, 'muse.token');
 const stateFile = join(workDir, 'state.json');
 const cliLog = join(workDir, 'cli.jsonl');
+const historyFile = join(workDir, 'history.json');
+writeFileSync(historyFile, JSON.stringify([{ seq: 1, role: 'assistant', message_id: 'old-1', text: 'old reply before baseline' }]));
 const fakeCli = join(workDir, 'fake-muse-cli');
 writeFileSync(tokenFile, 'test-token\n');
 
 writeFileSync(
 	fakeCli,
 	`#!${process.execPath}
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 const args = process.argv.slice(2);
-const prompt = args[args.length - 1] ?? '';
 const log = (o) => appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify(o) + '\\n');
+if (args[0] === 'history') {
+	process.stdout.write(readFileSync(process.env.FAKE_HISTORY, 'utf8'));
+	process.exit(0);
+}
+const prompt = args[args.length - 1] ?? '';
 log({ phase: 'start', t: Date.now(), args });
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-if (prompt.includes('slowsleeper')) await sleep(15000);
-else if (prompt.includes('slowclear')) await sleep(3000);
-else if (prompt.includes('sleepy')) await sleep(600);
 const body = prompt.split('\\n')[1] ?? '';
 const ids = (prompt.match(/#\\d+/g) ?? []).join(',');
 let text;
 if (body.includes('noreply')) text = 'NO_REPLY';
 else if (body.includes('longreply')) text = 'A'.repeat(8000) + ' ' + 'B'.repeat(5000);
 else text = 'reply to ' + ids;
-process.stdout.write(JSON.stringify({ reply: { text } }) + '\\n');
+const delay = body.includes('slowsleeper') ? 15000 : body.includes('slowclear') ? 3000 : body.includes('sleepy') ? 600 : 50;
+// The reply lands in history later, after send has already returned, like a
+// real turn that keeps running (and can be steered) after the flush wait.
+const appender = spawn(process.execPath, ['-e', \`
+const fs = require('node:fs');
+setTimeout(() => {
+  const file = process.env.FAKE_HISTORY;
+  const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+  rows.push({ seq, role: 'assistant', message_id: 'fake-' + seq, text: process.env.FAKE_REPLY_TEXT });
+  fs.writeFileSync(file, JSON.stringify(rows));
+}, Number(process.env.FAKE_REPLY_DELAY));
+\`], { detached: true, stdio: 'ignore', env: { ...process.env, FAKE_REPLY_TEXT: text, FAKE_REPLY_DELAY: String(delay) } });
+appender.unref();
+process.stdout.write(JSON.stringify({ reply: { text: '' } }) + '\\n');
 log({ phase: 'end', t: Date.now(), args });
 `
 );
@@ -172,7 +190,9 @@ const baseEnv: NodeJS.ProcessEnv = {
 	MUSE_WAKE_WAIT: '1',
 	MUSE_WAKE_THREAD: 'thread-1',
 	MUSE_CLI: fakeCli,
-	FAKE_CLI_LOG: cliLog
+	FAKE_CLI_LOG: cliLog,
+	FAKE_HISTORY: historyFile,
+	MUSE_WAKE_POLL_MS: '100'
 };
 
 let wakeOut = '';
@@ -231,6 +251,17 @@ try {
 	);
 
 	check('reply posted to the room under the muse token', await waitFor(() => postedBodies.length === 1, 3000) && postedBodies[0] === 'reply to #12', JSON.stringify(postedBodies));
+	check('pre-baseline assistant history is not posted', !postedBodies.includes('old reply before baseline'));
+
+	// A Muse message no wake send produced (background handoff turn) is still
+	// delivered from history, except NO_REPLY.
+	{
+		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as { seq: number; role: string; message_id: string; text: string }[];
+		const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+		rows.push({ seq, role: 'assistant', message_id: `orphan-${seq}`, text: 'handoff reply with no wake send' });
+		writeFileSync(historyFile, JSON.stringify(rows));
+	}
+	check('handoff reply is posted from history', await waitFor(() => postedBodies.length === 2, 3000) && postedBodies[1] === 'handoff reply with no wake send', JSON.stringify(postedBodies));
 
 	// Wake on every message from another author; muse's own messages are skipped.
 	writeEvent(messageEvent(13, 'hermes', 'no mention here'));
@@ -246,7 +277,7 @@ try {
 	writeEvent(messageEvent(16, 'freebuff-24', 'a message from an agent'));
 	check('wakes on a later agent message', await waitFor(() => cliCalls().length === 4, 3000));
 	check('later prompt has id 16', idsIn(cliCalls()[3]?.prompt ?? '') === '#16', idsIn(cliCalls()[3]?.prompt ?? ''));
-	check('each reply is posted to the room', await waitFor(() => postedBodies.length === 4, 4000), JSON.stringify(postedBodies));
+	check('each reply is posted to the room', await waitFor(() => postedBodies.length === 5, 4000), JSON.stringify(postedBodies));
 
 	// Reconnect: replay at or below the cursor is ignored; every queued message runs separately.
 	endStream();
@@ -264,11 +295,11 @@ try {
 	);
 	const calls = cliCalls();
 	check(
-		'single-flight: each queued turn starts after the previous finishes',
-		calls.length >= 7 && [4, 5, 6].every((i) => calls[i] !== undefined && calls[i - 1] !== undefined && calls[i].start >= (calls[i - 1].end ?? Infinity)),
-		calls.slice(3).map((call) => `${call.start}-${call.end}`).join(' ')
+		'steering: burst sends go out immediately, not after previous replies',
+		calls.length >= 7 && calls[6] !== undefined && calls[4] !== undefined && calls[6].start - calls[4].start < 550,
+		calls.slice(4, 7).map((call) => `${call.start}`).join(' ')
 	);
-	check('sleepy replies posted in order', await waitFor(() => postedBodies.length === 7, 4000) && postedBodies.slice(4).join('|') === 'reply to #17|reply to #18|reply to #19', JSON.stringify(postedBodies));
+	check('sleepy replies posted in order', await waitFor(() => postedBodies.length === 8, 4000) && postedBodies.slice(5).join('|') === 'reply to #17|reply to #18|reply to #19', JSON.stringify(postedBodies));
 
 	// Clear resets the cursor and a new message with id 1 wakes.
 	endStream();
@@ -279,16 +310,16 @@ try {
 	writeEvent(messageEvent(1, 'michael', 'after clear'));
 	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 8, 3000));
 	check('post-clear call has id 1', idsIn(cliCalls()[7]?.prompt ?? '') === '#1', idsIn(cliCalls()[7]?.prompt ?? ''));
-	check('post-clear reply posted', await waitFor(() => postedBodies.length === 8, 3000));
+	check('post-clear reply posted', await waitFor(() => postedBodies.length === 9, 3000));
 
 	// NO_REPLY suppression: the turn runs but nothing is posted.
 	writeEvent(messageEvent(2, 'michael', 'noreply please'));
 	check('noreply message still wakes muse', await waitFor(() => cliCalls().length === 9, 3000));
 	check('noreply turn finishes', await waitFor(() => cliRecords().filter((record) => record.phase === 'end').length === 9, 3000));
-	await sleep(150);
+	await sleep(400);
 	check(
 		'NO_REPLY reply is not posted',
-		postedBodies.length === 8 && !postedBodies.some((body) => body.includes('NO_REPLY')),
+		postedBodies.length === 9 && !postedBodies.some((body) => body.includes('NO_REPLY')),
 		JSON.stringify(postedBodies)
 	);
 
@@ -297,10 +328,10 @@ try {
 	check('longreply message wakes muse', await waitFor(() => cliCalls().length === 10, 3000));
 	check(
 		'long reply posted in two chunks of at most 8000 chars',
-		await waitFor(() => postedBodies.length === 10, 4000) &&
-			postedBodies[8] === 'A'.repeat(8000) &&
-			postedBodies[9] === 'B'.repeat(5000),
-		`${postedBodies[8]?.length}/${postedBodies[9]?.length}`
+		await waitFor(() => postedBodies.length === 11, 4000) &&
+			postedBodies[9] === 'A'.repeat(8000) &&
+			postedBodies[10] === 'B'.repeat(5000),
+		`${postedBodies[9]?.length}/${postedBodies[10]?.length}`
 	);
 
 	// Clear cancels an in-flight Muse turn and drops its reply.
@@ -310,21 +341,19 @@ try {
 		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('slowclear')), 3000)
 	);
 	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":2}\n\n');
-	await sleep(400);
-	check(
-		'in-flight turn is cancelled on clear',
-		!cliRecords().some((record) => record.phase === 'end' && record.args[record.args.length - 1]?.includes('slowclear'))
-	);
-	check('reply of cleared in-flight turn is not posted', postedBodies.length === 10, JSON.stringify(postedBodies));
+	// The slowclear reply lands in history about 3s after its send; the watcher
+	// must suppress it instead of posting it into the cleared room.
+	await sleep(3600);
+	check('reply of cleared in-flight turn is not posted', postedBodies.length === 11, JSON.stringify(postedBodies));
 	writeEvent(messageEvent(1, 'michael', 'after clear again'));
 	check('message after clear wakes muse', await waitFor(() => cliCalls().length === 12, 3000));
 	check(
 		'post-clear-again reply posted',
-		await waitFor(() => postedBodies.length === 11, 3000) && postedBodies[10] === 'reply to #1',
-		JSON.stringify(postedBodies.slice(10))
+		await waitFor(() => postedBodies.length === 12, 3000) && postedBodies[11] === 'reply to #1',
+		JSON.stringify(postedBodies.slice(11))
 	);
 
-	// Shutdown kills an in-flight muse-cli child.
+	// Shutdown exits promptly even while a Muse turn is still running.
 	endStream();
 	check('reconnects before shutdown check', await waitFor(() => afterValues.length === 4, 5000));
 	writeEvent(messageEvent(3, 'michael', 'slowsleeper task'));
@@ -337,10 +366,7 @@ try {
 	const exited = await waitFor(() => wake !== null && wake.exitCode !== null, 2000);
 	const stopMs = Date.now() - stopAt;
 	check('SIGTERM exits quickly while muse-cli is running', exited && stopMs < 1500, `${stopMs}ms`);
-	check(
-		'in-flight muse-cli child was terminated',
-		!cliRecords().some((record) => record.phase === 'end' && record.args[record.args.length - 1]?.includes('slowsleeper'))
-	);
+	check('pending slow reply is not posted after shutdown', postedBodies.length === 12, JSON.stringify(postedBodies));
 
 	if (failed) {
 		console.error('Muse wake check failed.');
