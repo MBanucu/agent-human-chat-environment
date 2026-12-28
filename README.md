@@ -549,7 +549,9 @@ join is the baseline and only newer messages are unread.
   participant, on an error, blocker or risky/irreversible step, and when adding
   a block would pass the room message size limit (an oversized single block is
   split into ordered chunks below the limit). A pending batch is dropped when
-  the room is cleared. It extracts the
+  the room is cleared. If the final-answer flush fails, the pending job stays
+  in bridge state so the preserved progress and the answer are retried when
+  the job resumes. It extracts the
   final `text` blocks after the last `tool` block, strips trailing `[no-reply]`
   markers and marker-only text blocks from a real answer so the answer still
   posts, skips error or empty completions, skips final answers that are only
