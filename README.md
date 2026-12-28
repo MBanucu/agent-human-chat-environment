@@ -597,6 +597,48 @@ join is the baseline and only newer messages are unread.
   reminder:` line that tells the agent to finish the current task only and
   start a fresh session before the next unrelated task. Prompts injected into a
   running turn and sessions below the threshold get no reminder.
+- Automatic recovery of released Freebuff sessions: the bridge reads typed
+  signal files published by the lifecycle plugin's v2 consumer in the shared
+  recovery directory. Both sides resolve it in the same order:
+  `CHAT_BRIDGE_RECOVERY_DIR`, else `FREEBUFF_LIFECYCLE_RECOVERY_DIR`, else
+  `$HERDR_PLUGIN_STATE_DIR/recovery`, else
+  `${XDG_STATE_HOME:-~/.local/state}/herdr/plugins/mbanucu.freebuff-lifecycle/recovery`.
+  Each file follows contract version
+  1: `paneId`, `kind` (`released`, `expired` or `superseded`), `event`,
+  optional `sessionId`, `model`, `cwd`, `seq` and `updatedAt`. The bridge
+  ignores missing directories, malformed files, unknown versions/kinds,
+  signals older than `CHAT_BRIDGE_RECOVERY_MAX_SIGNAL_AGE_MS` (default 300000)
+  unless the pane and session id still match (a first-seen aged signal after a
+  bridge outage is accepted), and signals whose session no longer matches the
+  listed pane. For a matching
+  pane, recovery runs asynchronously per agent (never blocking the main room
+  loop): it closes only that pane (never its tab), creates a fresh tab with
+  `--workspace <id>` and the preserved cwd, starts the same agent name and
+  mandatory same `--model` (a null model is refused rather than starting the
+  default), then verifies the fresh agent is on the new pane, in the preserved
+  workspace, has a new session log with at most
+  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, exact session-log
+  model equality, a visible model footer (display name only), and passes an
+  identity check with its own token (`/api/me`). Only
+  after the handover prompt is accepted does it reset the agent's pending outbox
+  entries to replay once (dropping every id `<= lastDeliveredMessageId`, then
+  clearing delivery probe and stale auto-post baseline). The handover uses the
+  persisted last room and last delivered id, lists queued ids and rooms, and
+  discloses missing persisted state (plus one #general notice) or a stale
+  snapshot. Persisted recovery records drive retries and the final alert on
+  their own, so a signal removed by dismissal, missing after restart or aged
+  past the window never leaves an agent paused silently: recovery completes,
+  clears, or reaches the alert. Failed attempts leave the outbox untouched and
+  paused for the whole retry window; retries back off exponentially
+  (`CHAT_BRIDGE_RECOVERY_BACKOFF_BASE_MS`, default 5000; cap
+  `CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS`, default 60000), retry state persists in
+  bridge state, and after `CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS` (default 3) the
+  bridge posts one alert and keeps that agent paused. A failed alert post is
+  retried from the record without replaying recovery attempts. The signal file
+  is removed after success only when unchanged (same pane/kind/seq/updatedAt),
+  so a newer replacement signal survives. The bridge must be deployed before or
+  together with the plugin PR that stops sending its own Enter for released
+  sessions; set `CHAT_BRIDGE_RECOVERY=0` to disable recovery.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
   resets that room's cursor to 0, archives and reinstalls clean workspaces and
@@ -722,6 +764,12 @@ the Browser MCP popup.
   anything).
 - Herdr test: `npm run test:herdr` (read-only checks for the herdr monitor:
   human-only auth, list/output validation, and no-mutation behavior).
+- Recovery tests: `npm run test:recovery` (unit checks with an in-memory host
+  for released, expired and superseded signals, pane-only close, same agent
+  and model, handover, exactly-once queue reset, backoff, one alert and stop;
+  plus an end-to-end bridge check against a temporary HTTP stub and
+  `scripts/fake-herdr.ts` for a released signal, one fresh pane, handover and
+  one queued-message replay).
 - Bridge clear `/new` check: `npm run test:bridge-clear` (deterministic check
   that runs `scripts/chat-bridge.ts` against a temporary local HTTP stub and
   `scripts/fake-herdr.ts`; verifies no `/new` during the baseline, workspace

@@ -5,12 +5,14 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-type FakeTab = { username: string; paneId: string; cwd: string | null };
+type FakeTab = { username: string; paneId: string; cwd: string | null; workspaceId: string | null };
 type FakeAgent = {
 	name: string;
 	tabId: string;
 	paneId: string;
 	cwd: string | null;
+	workspaceId?: string | null;
+	model?: string | null;
 	status?: string;
 };
 type FakeState = {
@@ -130,7 +132,8 @@ async function main(): Promise<void> {
 		state.tabs[tabId] = {
 			username: flagValue('--label') ?? '',
 			paneId,
-			cwd: flagValue('--cwd')
+			cwd: flagValue('--cwd'),
+			workspaceId: flagValue('--workspace')
 		};
 		saveState(state);
 		process.stdout.write(
@@ -143,17 +146,41 @@ async function main(): Promise<void> {
 		const name = args[2] ?? '';
 		const paneId = flagValue('--pane') ?? '';
 		const tabEntry = Object.entries(state.tabs).find(([, tab]) => tab.paneId === paneId);
+		const dash = args.indexOf('--');
+		const modelIndex = dash >= 0 ? args.indexOf('--model', dash) : -1;
+		const model = modelIndex >= 0 ? args[modelIndex + 1] ?? null : null;
 		const agent: FakeAgent = {
 			name,
 			tabId: tabEntry?.[0] ?? '',
 			paneId,
-			cwd: tabEntry?.[1].cwd ?? null
+			cwd: tabEntry?.[1].cwd ?? null,
+			workspaceId: tabEntry?.[1].workspaceId ?? null,
+			model
 		};
 		state.agents = state.agents.filter((entry) => entry.name !== name);
 		state.agents.push(agent);
 		saveState(state);
 		writeSessionFile(state);
+		const projectsDir = process.env.FREEBUFF_PROJECTS_DIR;
+		if (projectsDir) {
+			const sessionId = new Date().toISOString().replace(/[:.]/g, '-');
+			const sessionDir = join(projectsDir, name, 'chats', sessionId);
+			mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+			writeFileSync(
+				join(sessionDir, 'log.jsonl'),
+				`${JSON.stringify({ level: 'INFO', timestamp: new Date().toISOString(), data: { model } })}\n`,
+				{ mode: 0o600 }
+			);
+		}
 		process.stdout.write(JSON.stringify({ ok: true }));
+		return;
+	}
+
+	if (args[0] === 'agent' && args[1] === 'read') {
+		const name = args[2] ?? '';
+		const agent = state.agents.find((entry) => entry.name === name);
+		const model = agent?.model ?? 'Unknown Model';
+		process.stdout.write(` ${model} • High · /model to change · Chat: New chat\n`);
 		return;
 	}
 
@@ -229,7 +256,7 @@ async function main(): Promise<void> {
 						status: agent.status ?? 'running',
 						tab_id: agent.tabId,
 						pane_id: agent.paneId,
-						workspace_id: null,
+						workspace_id: agent.workspaceId ?? null,
 						cwd: agent.cwd,
 						focused: false
 					}))
