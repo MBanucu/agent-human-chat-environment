@@ -241,7 +241,10 @@ async function postReply(text: string, generation: number): Promise<boolean> {
 const activeChildren = new Set<ReturnType<typeof spawn>>();
 let sendChain: Promise<void> = Promise.resolve();
 let sendsSinceReply = 0;
+let sendsInFlight = 0;
 let suppressNextReply = false;
+let suppressUntil = 0;
+const CLEAR_SUPPRESS_MS = 60_000;
 let wakeState: WakeState | null = null;
 
 function runCli(args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
@@ -288,10 +291,16 @@ async function sendPrompt(message: Message, generation: number): Promise<void> {
 			return;
 		}
 		log(`waking muse for message #${message.id}`);
-		const { code } = await runCli(
-			['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
-			SEND_TIMEOUT_MS
-		);
+		sendsInFlight += 1;
+		let code: number | null = null;
+		try {
+			({ code } = await runCli(
+				['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
+				SEND_TIMEOUT_MS
+			));
+		} finally {
+			sendsInFlight -= 1;
+		}
 		if (code === 0) {
 			sendsSinceReply += 1;
 			return;
@@ -364,7 +373,7 @@ async function watchReplies(): Promise<void> {
 						for (const message of history) {
 							if (stopping || message.seq <= state.reply_seq) continue;
 							const generation = roomGeneration;
-							if (suppressNextReply) {
+							if (suppressNextReply && Date.now() <= suppressUntil) {
 								suppressNextReply = false;
 								sendsSinceReply = 0;
 								state.reply_seq = message.seq;
@@ -372,6 +381,7 @@ async function watchReplies(): Promise<void> {
 								log('reply of cleared room suppressed');
 								continue;
 							}
+							suppressNextReply = false;
 							const posted = await postReply(message.text, generation);
 							if (!posted) break;
 							sendsSinceReply = 0;
@@ -481,7 +491,10 @@ async function main(): Promise<void> {
 					state.last_id = 0;
 					saveState(state);
 					roomGeneration += 1;
-					if (sendsSinceReply > 0) suppressNextReply = true;
+					if (sendsSinceReply > 0 || sendsInFlight > 0) {
+						suppressNextReply = true;
+						suppressUntil = Date.now() + CLEAR_SUPPRESS_MS;
+					}
 					for (const child of activeChildren) child.kill('SIGTERM');
 					log('room cleared; cursor reset');
 				}
