@@ -69,10 +69,10 @@ const messageEvent = (id: number, username: string, body: string): string =>
 
 let currentStream: ServerResponse | null = null;
 function writeEvent(text: string): void {
-	writeEvent(text);
+	currentStream?.write(text);
 }
 function endStream(): void {
-	endStream();
+	currentStream?.end();
 }
 const afterValues: string[] = [];
 const server = createServer((req, res) => {
