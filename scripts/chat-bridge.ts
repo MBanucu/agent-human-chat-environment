@@ -38,7 +38,13 @@ import {
 } from './lib/common.ts';
 import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discovery.ts';
 import {
+	freshSessionReminder,
+	readContextStatus,
+	resolveProjectsDir
+} from './context-status.ts';
+import {
 	findFreebuffChatDir,
+	freebuffTurnInProgress,
 	hasFreebuffPrompt,
 	hasNewFreebuffPrompt,
 	NO_REPLY_MARKER,
@@ -589,9 +595,24 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 	autoPostChains.set(name, next);
 }
 
+function freshSessionReminderFor(name: string): string | null {
+	// A prompt injected into a running turn is not a task boundary.
+	if (freebuffTurnInProgress(name)) return null;
+	const status = readContextStatus(resolveProjectsDir(), name);
+	const reminder = freshSessionReminder(status);
+	if (reminder) {
+		log(`added fresh-session reminder for ${name} (${status.compactions} context compactions)`);
+	}
+	return reminder;
+}
+
 function buildPromptForMessage(name: string, message: Message): string {
 	const identity = `You are @${name} in this chat room. Act and reply as @${name}.`;
-	return `${identity}\n\n${formatAgentPrompt([message])}\n\n${BRIDGE_PROMPT_FOOTER}`;
+	const reminder = freshSessionReminderFor(name);
+	const parts = [identity, formatAgentPrompt([message])];
+	if (reminder) parts.push(reminder);
+	parts.push(BRIDGE_PROMPT_FOOTER);
+	return parts.join('\n\n');
 }
 
 function promptHeaderFor(message: Message): string {

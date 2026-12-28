@@ -26,6 +26,14 @@ type LogLine = {
 	data?: unknown;
 };
 
+// A session that has been compacted this many times has lost enough detail that
+// the agent should start a fresh session before the next unrelated task.
+export const FRESH_SESSION_COMPACTION_THRESHOLD = 20;
+
+export function resolveProjectsDir(): string {
+	return process.env.FREEBUFF_PROJECTS_DIR?.trim() || join(homedir(), '.config', 'manicode', 'projects');
+}
+
 function newestSessionLog(chatsDir: string): { session: string; logPath: string } | null {
 	if (!existsSync(chatsDir)) return null;
 	let best: { session: string; logPath: string; mtime: number } | null = null;
@@ -88,6 +96,23 @@ export function readContextStatus(projectsDir: string, agent: string): ContextSt
 	return status;
 }
 
+/**
+ * Reminder for an agent at a task boundary whose current session has passed
+ * the context compaction threshold. Returns null when the session is still
+ * fresh or when the agent has no readable session log.
+ */
+export function freshSessionReminder(
+	status: ContextStatus,
+	threshold = FRESH_SESSION_COMPACTION_THRESHOLD
+): string | null {
+	if (status.session === null || status.compactions < threshold) return null;
+	return (
+		`[context] Fresh-session reminder: this session has ${status.compactions} context compactions, ` +
+		`at or above the threshold of ${threshold}. You are at a task boundary: finish the current task only, ` +
+		'then start a fresh session before the next unrelated task (for example, ask @hermes to send /new to your pane).'
+	);
+}
+
 export function discoverAgents(projectsDir: string): string[] {
 	if (!existsSync(projectsDir)) return [];
 	return readdirSync(projectsDir, { withFileTypes: true })
@@ -121,7 +146,7 @@ function printTable(rows: ContextStatus[]): void {
 
 function main(): void {
 	const args = process.argv.slice(2);
-	let projectsDir = process.env.FREEBUFF_PROJECTS_DIR?.trim() || join(homedir(), '.config', 'manicode', 'projects');
+	let projectsDir = resolveProjectsDir();
 	let json = false;
 	const requested: string[] = [];
 	for (let index = 0; index < args.length; index += 1) {

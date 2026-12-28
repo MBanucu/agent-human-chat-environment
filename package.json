@@ -25,6 +25,7 @@
 		"browsermcp": "node ./scripts/browsermcp.ts",
 		"test:whoami": "node ./scripts/whoami-test.ts",
 		"test:context-status": "node ./scripts/context-status-test.ts",
+		"test:fresh-session": "node ./scripts/fresh-session-reminder-test.ts",
 		"test:queue": "node ./scripts/lock-queue-test.ts",
 		"test:board": "node ./scripts/board-test.ts",
 		"test:polls": "node ./scripts/poll-test.ts",
@@ -38,7 +39,7 @@
 		"test:provision-agents": "node ./scripts/provision-agents-test.ts",
 		"test:muse-wake": "node ./scripts/muse-wake-test.ts",
 		"test:browsermcp": "node ./scripts/browsermcp-test.ts",
-		"test": "node ./scripts/smoke.ts && node ./scripts/markdown-test.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/clear-new-test.ts && node ./scripts/auto-post-test.ts && node ./scripts/outbox-test.ts && node ./scripts/lock-queue-test.ts && node ./scripts/whoami-test.ts && node ./scripts/context-status-test.ts && node ./scripts/provision-agents-test.ts && node ./scripts/muse-wake-test.ts && node ./scripts/browsermcp-test.ts"
+		"test": "node ./scripts/smoke.ts && node ./scripts/markdown-test.ts && node ./scripts/board-test.ts && node ./scripts/poll-test.ts && node ./scripts/agents-test.ts && node ./scripts/settings-test.ts && node ./scripts/herdr-test.ts && node ./scripts/clear-new-test.ts && node ./scripts/auto-post-test.ts && node ./scripts/outbox-test.ts && node ./scripts/lock-queue-test.ts && node ./scripts/whoami-test.ts && node ./scripts/context-status-test.ts && node ./scripts/fresh-session-reminder-test.ts && node ./scripts/provision-agents-test.ts && node ./scripts/muse-wake-test.ts && node ./scripts/browsermcp-test.ts"
 	},
 	"devDependencies": {
 		"@commitlint/cli": "^21.3.0",
