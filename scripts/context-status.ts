@@ -109,7 +109,7 @@ export function freshSessionReminder(
 	return (
 		`[context] Fresh-session reminder: this session has ${status.compactions} context compactions, ` +
 		`at or above the threshold of ${threshold}. You are at a task boundary: finish the current task only, ` +
-		'then start a fresh session before the next unrelated task (for example, ask @hermes to send /new to your pane).'
+		'then start a fresh session before the next unrelated task (for example, ask @hermes to close this session and start a fresh one under the same identity).'
 	);
 }
 

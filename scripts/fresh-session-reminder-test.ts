@@ -304,7 +304,8 @@ try {
 			secondPrompt.includes(`${threshold} context compactions`) &&
 			secondPrompt.includes(`threshold of ${threshold}`) &&
 			secondPrompt.includes('start a fresh session before the next unrelated task') &&
-			secondPrompt.includes('/new'),
+			secondPrompt.includes('close this session and start a fresh one under the same identity') &&
+			!secondPrompt.includes('/new'),
 		secondPrompt?.slice(-320) ?? 'no prompt'
 	);
 
