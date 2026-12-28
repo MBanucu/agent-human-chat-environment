@@ -371,6 +371,19 @@ function isoStamps(text: string): number {
 	return (text.match(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g) ?? []).length;
 }
 
+// The bridge writes bridge-state.json in scheduleAutoPost's finally block, so
+// callers must poll this after a job settles instead of reading it once.
+function persistedPendingJob(): unknown {
+	try {
+		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+			pendingAutoPosts?: Record<string, unknown>;
+		};
+		return persisted.pendingAutoPosts?.[agentOne] ?? null;
+	} catch {
+		return null;
+	}
+}
+
 function startBridge(): ChildProcess {
 	const next = spawn(process.execPath, [bridgePath], {
 		env: bridgeEnv,
@@ -763,28 +776,29 @@ try {
 		3000,
 		'final-answer flush failure kept the job pending'
 	);
+	const pendingKept = await waitFor(
+		() => {
+			const pending = persistedPendingJob();
+			return (
+				pending !== null &&
+				typeof pending === 'object' &&
+				(pending as { afterMessageId?: unknown }).afterMessageId === failTurnMessageId
+			);
+		},
+		3000,
+		'pending job persisted in bridge state after failed final flush'
+	);
 	await sleep(300);
-	const pendingAfterFail = (() => {
-		try {
-			const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
-				pendingAutoPosts?: Record<string, { afterMessageId?: unknown } | undefined>;
-			};
-			return persisted.pendingAutoPosts?.[agentOne] ?? null;
-		} catch {
-			return null;
-		}
-	})();
 	check(
 		'a failed final-answer flush is logged and keeps the job pending without posting the answer early',
 		keptPending &&
+			pendingKept &&
 			agentOneMessages().length === beforeFail &&
 			!messages.some(
 				(message) => message.body === 'Final answer after failed flush'
 			) &&
-			pendingAfterFail !== null &&
-			typeof pendingAfterFail === 'object' &&
-			(pendingAfterFail as { afterMessageId?: unknown }).afterMessageId === failTurnMessageId,
-		`posted=${agentOneMessages().length - beforeFail} pending=${JSON.stringify(pendingAfterFail)}`
+			persistedPendingJob() !== null,
+		`posted=${agentOneMessages().length - beforeFail} pending=${JSON.stringify(persistedPendingJob())}`
 	);
 
 	// Resume the bridge with the lock working again: the preserved progress
@@ -827,20 +841,15 @@ try {
 			retryFinal.id > (retryProgress?.id ?? 0),
 		JSON.stringify(retryMessages.map((message) => message.body.slice(0, 40)))
 	);
-	const pendingAfterRetry = (() => {
-		try {
-			const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
-				pendingAutoPosts?: Record<string, unknown>;
-			};
-			return persisted.pendingAutoPosts?.[agentOne] ?? null;
-		} catch {
-			return null;
-		}
-	})();
+	const pendingCleared = await waitFor(
+		() => persistedPendingJob() === null,
+		3000,
+		'pending job cleared from bridge state after the resumed flush and answer'
+	);
 	check(
 		'the pending job clears after the resumed flush and final answer post',
-		retried && pendingAfterRetry === null,
-		JSON.stringify(pendingAfterRetry)
+		retried && pendingCleared,
+		JSON.stringify(persistedPendingJob())
 	);
 
 	// 8. A room clear drops a pending batch instead of posting stale progress.
