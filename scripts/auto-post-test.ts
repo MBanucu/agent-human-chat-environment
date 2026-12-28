@@ -373,6 +373,19 @@ async function waitForPrompts(count: number, label: string, timeoutMs = 5000): P
 	return ok;
 }
 
+// The bridge writes bridge-state.json in scheduleAutoPost's finally block, so
+// callers must poll this after a job settles instead of reading it once.
+function persistedPendingJob(name: string): unknown {
+	try {
+		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+			pendingAutoPosts?: Record<string, unknown>;
+		};
+		return persisted.pendingAutoPosts?.[name] ?? null;
+	} catch {
+		return null;
+	}
+}
+
 function startBridge(): ChildProcess {
 	const next = spawn(process.execPath, [bridgePath], {
 		env: bridgeEnv,
@@ -789,19 +802,15 @@ try {
 		restarted && resumed && restartAutoPosted && autoPostMessages === autoPostMessagesBeforeRestart + 1,
 		`restarted=${restarted} resumed=${resumed} posted=${restartAutoPosted} auto posts=${autoPostMessages}`
 	);
-	let pendingAfterRestart: unknown = null;
-	try {
-		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
-			pendingAutoPosts?: Record<string, unknown>;
-		};
-		pendingAfterRestart = persisted.pendingAutoPosts?.[agentName] ?? null;
-	} catch {
-		pendingAfterRestart = null;
-	}
+	const pendingCleared = await waitFor(
+		() => persistedPendingJob(agentName) === null,
+		3000,
+		'pending auto-post job cleared from bridge state after the answer post'
+	);
 	check(
 		'bridge clears the pending auto-post job after posting the answer',
-		pendingAfterRestart === null,
-		JSON.stringify(pendingAfterRestart)
+		pendingCleared,
+		JSON.stringify(persistedPendingJob(agentName))
 	);
 
 	// Regression: message ids reset after a room clear. An old-epoch job that
@@ -930,24 +939,22 @@ try {
 		5000,
 		'old epoch job settled after room clear'
 	);
-	await sleep(300);
-	let newEpochPendingAfterOldSettles: unknown = null;
-	try {
-		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
-			pendingAutoPosts?: Record<string, unknown>;
-		};
-		newEpochPendingAfterOldSettles = persisted.pendingAutoPosts?.[agentName] ?? null;
-	} catch {
-		newEpochPendingAfterOldSettles = null;
-	}
+	const newEpochStillPending = await waitFor(
+		() => {
+			const pending = persistedPendingJob(agentName);
+			return (
+				pending !== null &&
+				typeof pending === 'object' &&
+				(pending as { roomClearedAt?: unknown }).roomClearedAt === clearTimestamp
+			);
+		},
+		3000,
+		'new epoch pending job still in state after the old epoch job settles'
+	);
 	check(
 		'old epoch job settling after a clear does not delete the new epoch pending job with the same message id',
-		oldEpochSettled &&
-			newEpochPendingAfterOldSettles !== null &&
-			typeof newEpochPendingAfterOldSettles === 'object' &&
-			(newEpochPendingAfterOldSettles as { roomClearedAt?: unknown }).roomClearedAt ===
-				clearTimestamp,
-		JSON.stringify(newEpochPendingAfterOldSettles)
+		oldEpochSettled && newEpochStillPending,
+		JSON.stringify(persistedPendingJob(agentName))
 	);
 
 	// Stop the bridge, finish the new-epoch turn while it is down, restart it,
