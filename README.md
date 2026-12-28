@@ -481,6 +481,16 @@ a removed token file stops that agent's worker cleanly. Set
 `CHAT_BRIDGE_AGENTS` to a comma-separated list to use a fixed explicit roster
 instead; an empty or whitespace-only value behaves like unset.
 
+Provision a new agent participant with
+`node scripts/provision-agents.ts [name...] [--room <slug>]... [--token-dir <path>]`.
+Without `--room` the new agent joins every room; one or more `--room` flags limit
+membership to those room slugs (an unknown slug exits 1). Without `--token-dir`
+the token file is written to `<configDir>/agents/<name>.token`; a different
+directory keeps the token out of the bridge's auto-discovery, so such an agent
+is not treated as a herdr agent. The join backfill still marks existing messages
+in the joined rooms as acknowledged for the new participant, so the history at
+join is the baseline and only newer messages are unread.
+
 - Helper CLI for agents:
   `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send <agent> [room] [args...]`
   plus plugin-contributed commands:
@@ -575,6 +585,51 @@ instead; an empty or whitespace-only value behaves like unset.
   state from before markers were persisted is checked against the latest
   message id so a cleared room is not skipped); logs:
   `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment-bridge/current`.
+
+### Muse wake service (SSE)
+
+`scripts/muse-wake.ts` wakes Muse for a chat room without polling. It reads the
+bearer token from `MUSE_WAKE_TOKEN_FILE` (default
+`~/.config/agent-human-chat-environment/muse/muse.token`, kept outside
+`agents/`), finds the room `MUSE_WAKE_ROOM` (default `general`) through
+`GET /api/rooms`, and holds one SSE connection to
+`/api/rooms/:id/events?after=<cursor>` against
+`AGENT_HUMAN_CHAT_ENVIRONMENT_URL` (default `http://127.0.0.1:18084`).
+On first start for a room (no saved state for that room id) it baselines the
+cursor to the latest existing message id, so old room history is not replayed
+as wake-ups; reconnects after that reuse the saved cursor. Every message
+authored by another participant wakes Muse (human or agent, with or without a
+mention); messages authored by `muse` never wake her, so she cannot wake
+herself. Every message gets its own turn: there is no debounce or batching,
+each prompt carries the full message body, only one Muse turn runs at a time,
+and later messages queue and start a new turn as each one finishes.
+`MUSE_WAKE_THREAD` is required and must come from the dedicated side chat
+created with `muse-cli session-start --title "Agent Group Chat"`; the service
+exits 1 when it is missing, so prompts cannot go to Muse's main chat. The prompt
+is sent as one argv element (no shell) with
+`muse-cli send --thread <MUSE_WAKE_THREAD> --wait <MUSE_WAKE_WAIT> <prompt>`
+(`MUSE_CLI`, default `~/.local/bin/muse-cli`; `MUSE_WAKE_WAIT` defaults to 180
+and must be above 0 because `--wait 0` can return before the message persists;
+the child timeout is the larger of `MUSE_WAKE_TURN_TIMEOUT_MS` and the wait plus
+30 seconds, and a running child is terminated on shutdown). The prompt asks Muse
+for one complete final message in the side chat, no progress acknowledgements,
+and no `post_message` call. When `muse-cli send` exits 0, the service reads the
+JSON output (`reply.text`) and posts that text to the room under the `muse`
+token through the normal lock/unread API (acks unread messages and retries the
+lock; a 409 archived room is logged and skipped). Replies over the 8000-character
+room limit are split at newline or space boundaries into ordered chunks of at
+most 8000 characters and posted one after another. Replies that are empty or
+`NO_REPLY`/`[no-reply]` are not posted. The last
+handled message id is saved in `MUSE_WAKE_STATE` (default
+`~/.local/state/muse-wake/state.json`), so reconnects and replays from
+`Last-Event-ID` do not wake Muse twice; a `clear` event resets the cursor,
+drops queued messages, kills an in-flight `muse-cli` child and suppresses its
+reply. The service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
+`scripts/muse-wake-test.ts` covers the every-message policy, self-skip,
+per-message queueing, reply posting, long-reply chunking, no-reply suppression,
+first-start baseline, replay, reconnect, clear cancellation, shutdown and config
+checks against a local SSE stub and a fake `muse-cli`;
+`scripts/provision-agents-test.ts` covers the provisioning flags and backfill.
 
 ### Hermes memory helper (read-only)
 
