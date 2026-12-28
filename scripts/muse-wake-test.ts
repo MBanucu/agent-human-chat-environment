@@ -94,14 +94,19 @@ const server = createServer((req, res) => {
 	}
 	if (url.pathname === '/api/rooms/r1/messages') {
 		res.writeHead(200, { 'content-type': 'application/json' });
-		res.end(
-			JSON.stringify({
-				messages: [
+		// Emulate the room API: `after=0` is capped at 200 rows, while the recent
+		// messages endpoint returns the actual tail. Baseline must use the tail.
+		const messages = url.searchParams.has('after')
+			? Array.from({ length: 200 }, (_, index) => ({
+					id: index + 1,
+					body: `capped ${index + 1}`,
+					author: { username: 'michael' }
+				}))
+			: [
 					{ id: 10, body: 'history one', author: { username: 'michael' } },
 					{ id: 11, body: 'history two', author: { username: 'michael' } }
-				]
-			})
-		);
+				];
+		res.end(JSON.stringify({ messages }));
 		return;
 	}
 	if (url.pathname === '/api/rooms/r1/lock') {

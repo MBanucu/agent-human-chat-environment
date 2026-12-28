@@ -102,7 +102,7 @@ async function findRoomId(token: string): Promise<string> {
 
 async function fetchLatestMessageId(roomId: string, token: string): Promise<number> {
 	const response = await fetch(
-		`${BASE_URL}/api/rooms/${encodeURIComponent(roomId)}/messages?after=0`,
+		`${BASE_URL}/api/rooms/${encodeURIComponent(roomId)}/messages`,
 		{ headers: { authorization: `Bearer ${token}` } }
 	);
 	if (!response.ok) throw new Error(`GET room messages failed: HTTP ${response.status}`);
