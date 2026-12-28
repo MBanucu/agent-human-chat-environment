@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Wake Muse when a qualifying message appears in a chat room.
+// Wake Muse when any message from another author appears in a chat room.
 // Holds one SSE connection to /api/rooms/:id/events as the muse participant,
 // debounces bursts into one prompt and calls muse-cli to start a Muse turn.
 // The service never posts to chat itself: Muse reads and posts through the
@@ -26,11 +26,6 @@ const BASE_URL = (process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.
 	''
 );
 const ROOM_SLUG = process.env.MUSE_WAKE_ROOM?.trim() || 'general';
-const WAKE_AUTHORS = (process.env.MUSE_WAKE_AUTHORS ?? 'michael')
-	.split(',')
-	.map((name) => name.trim().toLowerCase())
-	.filter(Boolean);
-const WAKE_MENTION = (process.env.MUSE_WAKE_MENTION ?? '@muse').trim().toLowerCase();
 const DEBOUNCE_MS = positiveInt(process.env.MUSE_WAKE_DEBOUNCE_MS, 3000);
 const MUSE_SELF = 'muse';
 const MUSE_CLI = process.env.MUSE_CLI?.trim() || defaultMuseCli();
@@ -123,8 +118,7 @@ async function fetchLatestMessageId(roomId: string, token: string): Promise<numb
 function qualifies(message: Message): boolean {
 	const author = (message.author?.username ?? '').toLowerCase();
 	if (!author || author === MUSE_SELF) return false;
-	if (WAKE_AUTHORS.includes(author)) return true;
-	return WAKE_MENTION !== '' && (message.body ?? '').toLowerCase().includes(WAKE_MENTION);
+	return true;
 }
 
 function buildPrompt(batch: Message[]): string {

@@ -597,10 +597,10 @@ bearer token from `MUSE_WAKE_TOKEN_FILE` (default
 `AGENT_HUMAN_CHAT_ENVIRONMENT_URL` (default `http://127.0.0.1:18084`).
 On first start for a room (no saved state for that room id) it baselines the
 cursor to the latest existing message id, so old room history is not replayed
-as wake-ups; reconnects after that reuse the saved cursor. A message event
-wakes Muse only when its author is in `MUSE_WAKE_AUTHORS` (default `michael`)
-or the body contains `MUSE_WAKE_MENTION` (default `@muse`); messages authored by
-`muse` never wake her. Bursts are coalesced for `MUSE_WAKE_DEBOUNCE_MS`
+as wake-ups; reconnects after that reuse the saved cursor. Every message
+authored by another participant wakes Muse (human or agent, with or without a
+mention); messages authored by `muse` never wake her, so she cannot wake
+herself. Bursts are coalesced for `MUSE_WAKE_DEBOUNCE_MS`
 (default 3000) into one prompt, and only one Muse turn runs at a time; later
 batches wait until the current turn ends. `MUSE_WAKE_THREAD` is required and
 must come from the dedicated side chat created with

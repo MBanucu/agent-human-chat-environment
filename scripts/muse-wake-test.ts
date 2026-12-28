@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks for scripts/muse-wake.ts against a local SSE stub and a fake muse-cli:
-// first-start baseline, wake policy, self-skip, debounce, single-flight, replay,
+// first-start baseline, wake-on-all policy, self-skip, debounce, single-flight, replay,
 // reconnect, clear, shutdown child kill and config validation.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -188,15 +188,18 @@ try {
 		JSON.stringify(firstArgs.slice(0, 5))
 	);
 
-	// Policy and self-skip.
+	// Wake on every message from another author; muse's own messages are skipped.
 	writeEvent(messageEvent(13, 'hermes', 'no mention here'));
 	writeEvent(messageEvent(14, 'muse', 'my own reply'));
 	writeEvent(messageEvent(15, 'guest', 'hello all'));
-	await sleep(500);
-	check('does not wake for other agents, muse itself, or plain human chatter', cliCalls().length === 1);
-	writeEvent(messageEvent(16, 'freebuff-24', 'hey @MUSE please look'));
-	check('wakes on an explicit @muse mention from an agent', await waitFor(() => cliCalls().length === 2, 3000));
-	check('mention prompt has id 16', idsIn(cliCalls()[1]?.prompt ?? '') === '#16', idsIn(cliCalls()[1]?.prompt ?? ''));
+	check(
+		'wakes for every other author (human or agent) and skips muse itself',
+		await waitFor(() => cliCalls().length === 2, 3000) && idsIn(cliCalls()[1]?.prompt ?? '') === '#13,#15',
+		idsIn(cliCalls()[1]?.prompt ?? '')
+	);
+	writeEvent(messageEvent(16, 'freebuff-24', 'a message from an agent'));
+	check('wakes on a message from an agent without a mention', await waitFor(() => cliCalls().length === 3, 3000));
+	check('agent prompt has id 16', idsIn(cliCalls()[2]?.prompt ?? '') === '#16', idsIn(cliCalls()[2]?.prompt ?? ''));
 
 	// Reconnect: replay at or below the cursor is ignored, new burst coalesces and serialises.
 	endStream();
@@ -208,18 +211,18 @@ try {
 	writeEvent(messageEvent(18, 'michael', 'sleepy two'));
 	check(
 		'burst of qualifying messages is coalesced into one call',
-		await waitFor(() => cliCalls().length === 3, 3000) && idsIn(cliCalls()[2]?.prompt ?? '') === '#17,#18',
-		idsIn(cliCalls()[2]?.prompt ?? '')
+		await waitFor(() => cliCalls().length === 4, 3000) && idsIn(cliCalls()[3]?.prompt ?? '') === '#17,#18',
+		idsIn(cliCalls()[3]?.prompt ?? '')
 	);
 	writeEvent(messageEvent(19, 'michael', 'sleepy three'));
-	check('second batch is queued while a turn is in flight', await waitFor(() => cliCalls().length === 4, 4000));
+	check('second batch is queued while a turn is in flight', await waitFor(() => cliCalls().length === 5, 4000));
 	const calls = cliCalls();
 	check(
 		'single-flight: queued call starts after the first finishes',
-		calls.length >= 4 && calls[2] !== undefined && calls[3] !== undefined && calls[2].end !== null && calls[3].start >= (calls[2].end ?? Infinity),
-		`end2=${calls[2]?.end} start3=${calls[3]?.start}`
+		calls.length >= 5 && calls[3] !== undefined && calls[4] !== undefined && calls[3].end !== null && calls[4].start >= (calls[3].end ?? Infinity),
+		`end3=${calls[3]?.end} start4=${calls[4]?.start}`
 	);
-	check('queued call has id 19', idsIn(cliCalls()[3]?.prompt ?? '') === '#19', idsIn(cliCalls()[3]?.prompt ?? ''));
+	check('queued call has id 19', idsIn(cliCalls()[4]?.prompt ?? '') === '#19', idsIn(cliCalls()[4]?.prompt ?? ''));
 
 	// Clear resets the cursor and a new message with id 1 wakes.
 	endStream();
@@ -228,8 +231,8 @@ try {
 	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":1}\n\n');
 	await sleep(100);
 	writeEvent(messageEvent(1, 'michael', 'after clear'));
-	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 5, 3000));
-	check('post-clear call has id 1', idsIn(cliCalls()[4]?.prompt ?? '') === '#1', idsIn(cliCalls()[4]?.prompt ?? ''));
+	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 6, 3000));
+	check('post-clear call has id 1', idsIn(cliCalls()[5]?.prompt ?? '') === '#1', idsIn(cliCalls()[5]?.prompt ?? ''));
 
 	// Shutdown kills an in-flight muse-cli child.
 	endStream();
