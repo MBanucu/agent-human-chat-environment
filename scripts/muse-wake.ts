@@ -291,16 +291,19 @@ async function sendPrompt(message: Message, generation: number): Promise<void> {
 			return;
 		}
 		log(`waking muse for message #${message.id}`);
-		sendsInFlight += 1;
-		let code: number | null = null;
-		try {
-			({ code } = await runCli(
-				['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
-				SEND_TIMEOUT_MS
-			));
-		} finally {
-			sendsInFlight -= 1;
-		}
+		const code = await (async () => {
+			sendsInFlight += 1;
+			try {
+				return (
+					await runCli(
+						['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
+						SEND_TIMEOUT_MS
+					)
+				).code;
+			} finally {
+				sendsInFlight -= 1;
+			}
+		})();
 		if (code === 0) {
 			sendsSinceReply += 1;
 			return;
