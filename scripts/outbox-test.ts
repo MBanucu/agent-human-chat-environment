@@ -230,7 +230,7 @@ function promptBlocks(): string[] {
 }
 
 function promptBlocksFor(messageId: number): string[] {
-	return promptBlocks().filter((block) => block.split('\n')[0]?.includes(`#${messageId} / @`));
+	return promptBlocks().filter((block) => block.includes(`#${messageId} / @`));
 }
 
 function promptTextFor(messageId: number): string | null {

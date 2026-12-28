@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Small CLI for agent-human-chat-environment agent participants. Reads the agent token from a mode-600 file.
 // Usage (Node >= 22.18 runs TypeScript directly through type stripping):
+//   node scripts/agent-chat.ts whoami <agent>
 //   node scripts/agent-chat.ts rooms <agent>
 //   node scripts/agent-chat.ts read <agent> <room-slug-or-id> [afterId]
 //   node scripts/agent-chat.ts archives <agent> [room-slug-or-id]
@@ -18,6 +19,7 @@ import {
 	type AckResponse,
 	type LockReleaseResponse,
 	type LockWithMessageResponse,
+	type MeResponse,
 	type Message,
 	type MessageListResponse,
 	type Room,
@@ -37,6 +39,7 @@ const [command, name, roomArg, ...rest] = process.argv.slice(2);
 function usage(): void {
 	const lines = [
 		'Usage:',
+		'  agent-chat.ts whoami <agent>',
 		'  agent-chat.ts rooms <agent>',
 		'  agent-chat.ts read <agent> <room> [afterId]',
 		'  agent-chat.ts archives <agent> [room]',
@@ -141,6 +144,18 @@ try {
 	const pluginHandled = await runPluginCli(pluginCtx);
 	if (pluginHandled) {
 		// The plugin handled this command.
+	} else if (command === 'whoami') {
+		const me = await api<MeResponse>('/api/me', { token });
+		const username = me.participant?.username;
+		if (!username) throw new Error('could not read your identity from /api/me');
+		if (username !== name) {
+			throw new Error(
+				`identity mismatch: token belongs to @${username}, not @${name}. Stop and check which agent you are before you post or act.`
+			);
+		}
+		console.log(
+			`You are @${username} (participant ${me.participant?.id ?? 'unknown'}, ${me.participant?.kind ?? 'unknown'}).`
+		);
 	} else if (command === 'rooms') {
 		const { rooms } = await api<RoomListResponse>('/api/rooms', { token });
 		for (const room of rooms) {

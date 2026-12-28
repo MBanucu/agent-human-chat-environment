@@ -589,8 +589,9 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 	autoPostChains.set(name, next);
 }
 
-function buildPromptForMessage(message: Message): string {
-	return `${formatAgentPrompt([message])}\n\n${BRIDGE_PROMPT_FOOTER}`;
+function buildPromptForMessage(name: string, message: Message): string {
+	const identity = `You are @${name} in this chat room. Act and reply as @${name}.`;
+	return `${identity}\n\n${formatAgentPrompt([message])}\n\n${BRIDGE_PROMPT_FOOTER}`;
 }
 
 function promptHeaderFor(message: Message): string {
@@ -743,7 +744,7 @@ async function pumpAgent(name: string): Promise<void> {
 			continue;
 		}
 		if (now < entry.nextAttemptAt) continue;
-		const prompt = buildPromptForMessage(entry.message);
+		const prompt = buildPromptForMessage(name, entry.message);
 		if (AUTO_POST_ENABLED) autoPostBaselineFor(name);
 		entry.probe = await captureDeliveryProbe(name, promptHeaderFor(entry.message));
 		log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.messageId}`);
