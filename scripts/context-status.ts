@@ -18,6 +18,8 @@ export type ContextStatus = {
 	session: string | null;
 	tokens: number | null;
 	compactions: number;
+	runs: number;
+	maxContextLength: number | null;
 	last_log_at: string | null;
 };
 
@@ -28,7 +30,10 @@ type LogLine = {
 
 // A session that has been compacted this many times has lost enough detail that
 // the agent should start a fresh session before the next unrelated task.
-export const FRESH_SESSION_COMPACTION_THRESHOLD = 20;
+export const FRESH_SESSION_COMPACTION_THRESHOLD = 3;
+export const FRESH_SESSION_RUN_THRESHOLD = 100;
+export const FRESH_SESSION_TOKEN_PERCENTAGE = 0.7;
+export const FRESH_SESSION_MIN_RUNS_FOR_TOKEN = 10;
 
 export function resolveProjectsDir(): string {
 	return process.env.FREEBUFF_PROJECTS_DIR?.trim() || join(homedir(), '.config', 'manicode', 'projects');
@@ -54,6 +59,8 @@ export function readContextStatus(projectsDir: string, agent: string): ContextSt
 		session: found?.session ?? null,
 		tokens: null,
 		compactions: 0,
+		runs: 0,
+		maxContextLength: null,
 		last_log_at: null
 	};
 	if (!found) return status;
@@ -83,6 +90,10 @@ export function readContextStatus(projectsDir: string, agent: string): ContextSt
 		const record = data as Record<string, unknown>;
 		if (typeof record.contextTokenCount === 'number') status.tokens = record.contextTokenCount;
 		countCompactionEvent(record, compactionRoots);
+		if (typeof record.axiomEvent === 'string' && record.axiomEvent === 'context_compaction.first_output') {
+			status.runs += 1;
+		}
+		if (typeof record.max_context_length === 'number') status.maxContextLength = record.max_context_length;
 	}
 	status.compactions = compactionRoots.size;
 	status.last_log_at = lastTimestamp;
@@ -115,11 +126,40 @@ export function freshSessionReminder(
 	status: ContextStatus,
 	threshold = FRESH_SESSION_COMPACTION_THRESHOLD
 ): string | null {
-	if (status.session === null || status.compactions < threshold) return null;
+	if (status.session === null) return null;
+	const compactionsExceed = status.compactions >= threshold;
+	const runsExceed = status.runs >= FRESH_SESSION_RUN_THRESHOLD;
+	const tokenExceeds =
+		status.runs >= FRESH_SESSION_MIN_RUNS_FOR_TOKEN &&
+		status.tokens !== null &&
+		status.maxContextLength !== null &&
+		status.tokens >= FRESH_SESSION_TOKEN_PERCENTAGE * status.maxContextLength;
+	if (!compactionsExceed && !runsExceed && !tokenExceeds) return null;
+	const parts: string[] = [];
+	if (compactionsExceed) {
+		parts.push(
+			`this session has ${status.compactions} context compactions, ` +
+			`at or above the threshold of ${threshold}`
+		);
+	}
+	if (runsExceed) {
+		parts.push(`${status.runs} agent runs, at or above the threshold of ${FRESH_SESSION_RUN_THRESHOLD}`);
+	}
+	if (tokenExceeds) {
+		// At this point both status.tokens and status.maxContextLength are
+		// definitely non-null (the boolean above checked both), so the division
+		// and the limit string are safe.
+		const tokenPct = Math.round((status.tokens! / status.maxContextLength!) * 100);
+		parts.push(
+			`context tokens at ${tokenPct}% ` +
+			`of the ${status.maxContextLength!}-token context limit`
+		);
+	}
 	return (
-		`[context] Fresh-session reminder: this session has ${status.compactions} context compactions, ` +
-		`at or above the threshold of ${threshold}. You are at a task boundary: finish the current task only, ` +
-		'then start a fresh session before the next unrelated task (for example, ask @hermes to close this session and start a fresh one under the same identity).'
+		`[context] Fresh-session reminder: ` +
+		parts.join('; ') +
+		`; finish the current task only, then start a fresh session before the next unrelated task ` +
+		`(for example, ask @hermes to close this session and start a fresh one under the same identity).`
 	);
 }
 
@@ -137,11 +177,12 @@ function formatTimestamp(timestamp: string | null): string {
 }
 
 function printTable(rows: ContextStatus[]): void {
-	const headers = ['AGENT', 'TOKENS', 'COMPACTIONS', 'LAST LOG', 'SESSION'];
+	const headers = ['AGENT', 'TOKENS', 'COMPACTIONS', 'RUNS', 'LAST LOG', 'SESSION'];
 	const values = rows.map((row) => [
 		row.agent,
 		row.tokens === null ? '-' : String(row.tokens),
 		String(row.compactions),
+		String(row.runs),
 		formatTimestamp(row.last_log_at),
 		row.session ?? '-'
 	]);
@@ -198,3 +239,4 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 		process.exit(1);
 	}
 }
+

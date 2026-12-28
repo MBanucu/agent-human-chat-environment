@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { freshSessionReminder, FRESH_SESSION_COMPACTION_THRESHOLD } from './context-status.ts';
+import { freshSessionReminder, FRESH_SESSION_COMPACTION_THRESHOLD, FRESH_SESSION_TOKEN_PERCENTAGE, FRESH_SESSION_MIN_RUNS_FOR_TOKEN } from './context-status.ts';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const cliPath = join(scriptDir, 'context-status.ts');
@@ -174,13 +174,13 @@ try {
 
 	const tableRun = spawnSync(process.execPath, [cliPath], { encoding: 'utf8', env });
 	check(
-		'table prints one header and a row per agent with token count, compactions and last log time',
+		'table prints one header and a row per agent with token count, compactions, runs and last log time',
 		tableRun.status === 0 &&
-			/AGENT\s+TOKENS\s+COMPACTIONS\s+LAST LOG\s+SESSION/.test(tableRun.stdout) &&
-			/freebuff-1\s+12345\s+2\s+2026-12-28T02:30:05\.000Z/.test(tableRun.stdout) &&
-			/freebuff-2\s+-\s+1\s+2026-12-28T04:00:00\.000Z/.test(tableRun.stdout) &&
-			/freebuff-4\s+5000\s+0\s+2026-12-28T05:00:01\.000Z/.test(tableRun.stdout) &&
-			/freebuff-5\s+-\s+0\s+2026-12-28T06:00:00\.000Z/.test(tableRun.stdout),
+			/AGENT\s+TOKENS\s+COMPACTIONS\s+RUNS\s+LAST LOG\s+SESSION/.test(tableRun.stdout) &&
+			/freebuff-1\s+12345\s+2\s+1\s+2026-12-28T02:30:05\.000Z/.test(tableRun.stdout) &&
+			/freebuff-2\s+-\s+1\s+0\s+2026-12-28T04:00:00\.000Z/.test(tableRun.stdout) &&
+			/freebuff-4\s+5000\s+0\s+1\s+2026-12-28T05:00:01\.000Z/.test(tableRun.stdout) &&
+			/freebuff-5\s+-\s+0\s+0\s+2026-12-28T06:00:00\.000Z/.test(tableRun.stdout),
 		tableRun.stdout.trim()
 	);
 
@@ -202,6 +202,8 @@ try {
 		session: 's',
 		tokens: 1000,
 		compactions: FRESH_SESSION_COMPACTION_THRESHOLD - 1,
+		runs: 0,
+		maxContextLength: null,
 		last_log_at: null
 	};
 	check('fresh-session reminder is null below the threshold', freshSessionReminder(below) === null);
@@ -219,6 +221,139 @@ try {
 	);
 	const noSession = freshSessionReminder({ ...below, session: null, compactions: 99 });
 	check('fresh-session reminder is null without a readable session', noSession === null, String(noSession));
+
+	// --- Combined-rule tests (Poll #19: compactions >= 3, runs >= 100, or tokens >= 70% of known max_context_length after >= 10 runs) ---
+
+	// 3 compactions — triggered by the compaction rule.
+	const threeCompactions = {
+		agent: 'a',
+		session: 's',
+		tokens: null,
+		compactions: 3,
+		runs: 0,
+		maxContextLength: null,
+		last_log_at: null
+	};
+	const threeCompMsg = freshSessionReminder(threeCompactions);
+	check('3 compactions trigger the reminder via the compaction rule', threeCompMsg !== null, String(threeCompMsg));
+	check('reminder text names the compaction rule', threeCompMsg !== null && threeCompMsg.includes('3 context compactions') && threeCompMsg.includes('threshold of 3'), String(threeCompMsg));
+
+	// 2 compactions — below the compaction threshold, but no other rule fires.
+	const twoCompactions = { ...threeCompactions, compactions: 2 };
+	check('2 compactions do not trigger the reminder', freshSessionReminder(twoCompactions) === null, String(freshSessionReminder(twoCompactions)));
+
+	// 100 runs — triggered by the runs rule.
+	const hundredRuns = {
+		agent: 'a',
+		session: 's',
+		tokens: null,
+		compactions: 0,
+		runs: 100,
+		maxContextLength: null,
+		last_log_at: null
+	};
+	const hundredMsg = freshSessionReminder(hundredRuns);
+	check('100 agent runs trigger the reminder via the runs rule', hundredMsg !== null, String(hundredMsg));
+	check('reminder text names the runs rule', hundredMsg !== null && hundredMsg.includes('100 agent runs') && hundredMsg.includes('threshold of 100'), String(hundredMsg));
+
+	// 99 runs — below the runs threshold, no other rule fires.
+	const ninetyNineRuns = { ...hundredRuns, runs: 99 };
+	check('99 agent runs do not trigger the reminder', freshSessionReminder(ninetyNineRuns) === null, String(freshSessionReminder(ninetyNineRuns)));
+
+	// 70% tokens with known max_context_length and >= 10 runs — triggered by the token rule.
+	const tokenMax = 200000;
+	const tokenAt70 = Math.round(FRESH_SESSION_TOKEN_PERCENTAGE * tokenMax); // 140000
+	const tokenAbove = tokenAt70 + 1; // 140001
+	const tokenTrigger = {
+		agent: 'a',
+		session: 's',
+		tokens: tokenAbove,
+		compactions: 0,
+		runs: FRESH_SESSION_MIN_RUNS_FOR_TOKEN,
+		maxContextLength: tokenMax,
+		last_log_at: null
+	};
+	const tokenMsg = freshSessionReminder(tokenTrigger);
+	check('tokens at 70% of a known limit after 10 runs trigger the reminder via the token rule', tokenMsg !== null, String(tokenMsg));
+	check('reminder text shows the token percentage and the limit', tokenMsg !== null && tokenMsg.includes('70%') && tokenMsg.includes(`${tokenMax}-token context limit`), String(tokenMsg));
+
+	// Exactly 70% — also triggers (>=).
+	const tokenAtExactly70 = {
+		...tokenTrigger,
+		tokens: tokenAt70
+	};
+	check('tokens at exactly 70% of the limit trigger the reminder', freshSessionReminder(tokenAtExactly70) !== null, String(freshSessionReminder(tokenAtExactly70)));
+
+	// 69% tokens — below the token threshold.
+	const tokenBelow = {
+		...tokenTrigger,
+		tokens: tokenAt70 - 1
+	};
+	check('tokens below 70% of the limit do not trigger the reminder', freshSessionReminder(tokenBelow) === null, String(freshSessionReminder(tokenBelow)));
+
+	// 70% tokens but fewer than 10 runs — the 10-run guard blocks the token rule.
+	const tokenFewRuns = {
+		...tokenTrigger,
+		runs: FRESH_SESSION_MIN_RUNS_FOR_TOKEN - 1,
+		tokens: tokenAbove
+	};
+	check('tokens at 70% do not trigger the reminder when fewer than 10 runs have occurred', freshSessionReminder(tokenFewRuns) === null, String(freshSessionReminder(tokenFewRuns)));
+
+	// 70% tokens with no known max_context_length — the token rule does not fire.
+	const tokenUnknownLimit = {
+		...tokenTrigger,
+		maxContextLength: null
+	};
+	check('tokens at 70% do not trigger when max_context_length is unknown', freshSessionReminder(tokenUnknownLimit) === null, String(freshSessionReminder(tokenUnknownLimit)));
+
+	// Null tokens — token rule does not fire (no token count available).
+	const tokenNull = {
+		...tokenTrigger,
+		tokens: null
+	};
+	check('null token count does not trigger the token rule', freshSessionReminder(tokenNull) === null, String(freshSessionReminder(tokenNull)));
+
+	// Combination: compactions + runs together — both appear in the reminder.
+	const combined = {
+		agent: 'a',
+		session: 's',
+		tokens: null,
+		compactions: 3,
+		runs: 100,
+		maxContextLength: null,
+		last_log_at: null
+	};
+	const combinedMsg = freshSessionReminder(combined);
+	check('combination of compaction and runs rules names both signals', combinedMsg !== null && combinedMsg.includes('3 context compactions') && combinedMsg.includes('100 agent runs'), String(combinedMsg));
+
+	// Combination: compactions + tokens — both appear.
+	const combinedTokens = {
+		...tokenTrigger,
+		compactions: 3
+	};
+	const combinedTokensMsg = freshSessionReminder(combinedTokens);
+	check('combination of compaction and token rules names both signals', combinedTokensMsg !== null && combinedTokensMsg.includes('3 context compactions') && combinedTokensMsg.includes('70%'), String(combinedTokensMsg));
+
+	// All three signals — all three appear.
+	const allThree = {
+		...tokenTrigger,
+		compactions: 3,
+		runs: 100
+	};
+	const allThreeMsg = freshSessionReminder(allThree);
+	check('all three signals appear in the reminder', allThreeMsg !== null && allThreeMsg.includes('3 context compactions') && allThreeMsg.includes('100 agent runs') && allThreeMsg.includes('70%'), String(allThreeMsg));
+
+	// Session null — no reminder regardless of counts.
+	const nullSession = {
+		agent: 'a',
+		session: null,
+		tokens: 200000,
+		compactions: 99,
+		runs: 200,
+		maxContextLength: 200000,
+		last_log_at: null
+	};
+	check('session null returns null regardless of counts', freshSessionReminder(nullSession) === null, String(freshSessionReminder(nullSession)));
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }
