@@ -45,22 +45,30 @@ let text;
 if (body.includes('noreply')) text = 'NO_REPLY';
 else if (body.includes('longreply')) text = 'A'.repeat(8000) + ' ' + 'B'.repeat(5000);
 else text = 'reply to ' + ids;
-const delay = body.includes('slowsleeper') ? 15000 : body.includes('slowclear') ? 3000 : body.includes('sleepy') ? 600 : 50;
+	const isNokill = body.trim() === 'nokill task';
+	const delay = isNokill ? 5000 : body.includes('slowsleeper') ? 15000 : body.includes('slowclear') ? 3000 : body.includes('sleepy') ? 600 : 50;
 // The reply lands in history later, after send has already returned, like a
 // real turn that keeps running (and can be steered) after the flush wait.
-const appender = spawn(process.execPath, ['-e', \`
-const fs = require('node:fs');
-setTimeout(() => {
-  const file = process.env.FAKE_HISTORY;
-  const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
-  rows.push({ seq, role: 'assistant', message_id: 'fake-' + seq, text: process.env.FAKE_REPLY_TEXT });
-  fs.writeFileSync(file, JSON.stringify(rows));
-}, Number(process.env.FAKE_REPLY_DELAY));
+if (!isNokill) {
+	process.stdout.write(JSON.stringify({ reply: { text: '' } }) + '\\n');
+	const appender = spawn(process.execPath, ['-e', \`
+	const fs = require('node:fs');
+	setTimeout(() => {
+		const file = process.env.FAKE_HISTORY;
+		const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+		const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+		rows.push({ seq, role: 'assistant', message_id: 'fake-' + seq, text: process.env.FAKE_REPLY_TEXT });
+		fs.writeFileSync(file, JSON.stringify(rows));
+	}, Number(process.env.FAKE_REPLY_DELAY));
 \`], { detached: true, stdio: 'ignore', env: { ...process.env, FAKE_REPLY_TEXT: text, FAKE_REPLY_DELAY: String(delay) } });
-appender.unref();
-process.stdout.write(JSON.stringify({ reply: { text: '' } }) + '\\n');
-log({ phase: 'end', t: Date.now(), args });
+	appender.unref();
+	log({ phase: 'end', t: Date.now(), args });
+} else {
+	// nokill: block without writing stdout or spawning an appender.
+	// runCli resolves only when the child is killed, so sendsSinceReply
+	// stays 0 and clear kills an in-flight child with no late reply.
+	await new Promise((r) => setTimeout(r, delay));
+}
 `
 );
 chmodSync(fakeCli, 0o755);
@@ -356,6 +364,10 @@ try {
 		'slowclear turn started',
 		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('slowclear')), 3000)
 	);
+	// Wait for the send to complete (muse woke log) before clearing so
+	// sendsSinceReply > 0 and suppression is armed. The detached appender
+	// still writes the late reply, which the watcher must then suppress.
+	await waitFor(() => wakeOut.includes('muse woke for message #4'), 5000);
 	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":2}\n\n');
 	// The slowclear reply lands in history about 3s after its send; the watcher
 	// must suppress it instead of posting it into the cleared room.
@@ -363,10 +375,43 @@ try {
 	check('reply of cleared in-flight turn is not posted', postedBodies.length === 11, JSON.stringify(postedBodies));
 	writeEvent(messageEvent(1, 'michael', 'after clear again'));
 	check('message after clear wakes muse', await waitFor(() => cliCalls().length === 12, 3000));
-	check(
-		'post-clear-again reply posted',
+	check('post-clear-again reply posted',
 		await waitFor(() => postedBodies.length === 12, 3000) && postedBodies[11] === 'reply to #1',
 		JSON.stringify(postedBodies.slice(11))
+	);
+
+	// Regression: a child killed on clear with no detached appender must not
+	// leave suppressNextReply armed, and the next turn's reply must post.
+	// The fake CLI logs start then blocks without writing stdout or spawning
+	// an appender, so runCli stays unresolved (sendsSinceReply === 0) until
+	// clear kills the child. On the old condition (sendsInFlight > 0) clear
+	// would arm suppression and the new reply would be swallowed, so this
+	// test fails on the old code.
+	writeEvent(messageEvent(5, 'michael', 'nokill task'));
+	check(
+		'nokill turn started',
+		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('nokill')), 3000)
+	);
+	// Write clear while the child is still in-flight (runCli not resolved,
+	// sendsSinceReply still 0). clear kills the child; runCli resolves with
+	// code === null, sendPrompt logs "room cleared; message #5 not sent"
+	// (the generation check stops the retry), no suppression is armed, and
+	// the next message's reply posts.
+	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":2}\n\n');
+	// Wait for the killed child to exit (runCli resolves with code === null)
+	// so the reply watcher has run and the generation check has fired.
+	await waitFor(() => wakeOut.includes('muse-cli send for message #5 exited null'), 8000);
+	check(
+		'killed in-flight turn: no reply for killed message',
+		postedBodies.length === 12,
+		JSON.stringify(postedBodies)
+	);
+	writeEvent(messageEvent(1, 'michael', 'after nokill clear'));
+	check('message after nokill clear wakes muse', await waitFor(() => cliCalls().length === 14, 3000));
+	check(
+		'post-nokill-clear reply posted',
+		await waitFor(() => postedBodies.length === 13, 3000) && postedBodies[12] === 'reply to #1',
+		JSON.stringify(postedBodies.slice(12))
 	);
 
 	// Shutdown exits promptly even while a Muse turn is still running.
@@ -377,12 +422,15 @@ try {
 		'slow muse-cli turn started',
 		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('slowsleeper')), 3000)
 	);
+	// Wait for the send to complete (muse woke log) before killing wake so
+	// sendsSinceReply > 0 and suppression is armed.
+	await waitFor(() => wakeOut.includes('muse woke for message #3'), 5000);
 	const stopAt = Date.now();
 	wake.kill('SIGTERM');
 	const exited = await waitFor(() => wake !== null && wake.exitCode !== null, 2000);
 	const stopMs = Date.now() - stopAt;
 	check('SIGTERM exits quickly while muse-cli is running', exited && stopMs < 1500, `${stopMs}ms`);
-	check('pending slow reply is not posted after shutdown', postedBodies.length === 12, JSON.stringify(postedBodies));
+	check('pending slow reply is not posted after shutdown', postedBodies.length === 13, JSON.stringify(postedBodies));
 
 	if (failed) {
 		console.error('Muse wake check failed.');
