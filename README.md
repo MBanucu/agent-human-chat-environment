@@ -597,6 +597,31 @@ join is the baseline and only newer messages are unread.
   reminder:` line that tells the agent to finish the current task only and
   start a fresh session before the next unrelated task. Prompts injected into a
   running turn and sessions below the threshold get no reminder.
+- Automatic recovery of released Freebuff sessions: the bridge reads typed
+  signal files published by the lifecycle plugin's v2 consumer in its
+  recovery directory under the plugin state directory
+  (`CHAT_BRIDGE_RECOVERY_DIR` overrides the directory). Each file follows
+  contract version 1: `paneId`, `kind` (`released`, `expired` or
+  `superseded`), `event`, optional `sessionId`, `model`, `cwd`, `seq` and
+  `updatedAt`. The bridge ignores a missing directory, malformed files,
+  unknown versions or unknown kinds, so it works with the current lifecycle
+  plugin that does not publish signals yet. For a signal whose pane matches a
+  listed herdr agent, the bridge takes a per-agent recovery lock, resets that
+  agent's pending outbox entries (dropping `acceptedAt`, delivery probe and
+  stale auto-post baseline) so each queued room message is replayed once, closes
+  only that agent's old pane (tab close fallback), creates a fresh tab in the
+  same workspace, starts the same agent name with the same `--model` from the
+  signal, verifies the new agent on the new pane, and prompts it with a
+  `HANDOVER for @<name>` note before releasing the lock so the normal outbox
+  pump replays the queued messages. The handover lists the recovery kind, old
+  and new pane, previous session id, room and last delivered message id, the
+  preserved workspace and the queued message ids; agents confirm with
+  `Handover read`. Failures retry with exponential backoff
+  (`CHAT_BRIDGE_RECOVERY_BACKOFF_BASE_MS`, default 5000; cap
+  `CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS`, default 60000), retry state persists
+  in bridge state, and after `CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS` (default 3)
+  the bridge posts one clear alert in the room and stops retrying. Set
+  `CHAT_BRIDGE_RECOVERY=0` to disable recovery.
 - Bridge state: `~/.local/share/agent-human-chat-environment/bridge-state.json`
   (per-room cursors plus the last seen `cleared_at` marker; a changed marker
   resets that room's cursor to 0, archives and reinstalls clean workspaces and
@@ -722,6 +747,12 @@ the Browser MCP popup.
   anything).
 - Herdr test: `npm run test:herdr` (read-only checks for the herdr monitor:
   human-only auth, list/output validation, and no-mutation behavior).
+- Recovery tests: `npm run test:recovery` (unit checks with an in-memory host
+  for released, expired and superseded signals, pane-only close, same agent
+  and model, handover, exactly-once queue reset, backoff, one alert and stop;
+  plus an end-to-end bridge check against a temporary HTTP stub and
+  `scripts/fake-herdr.ts` for a released signal, one fresh pane, handover and
+  one queued-message replay).
 - Bridge clear `/new` check: `npm run test:bridge-clear` (deterministic check
   that runs `scripts/chat-bridge.ts` against a temporary local HTTP stub and
   `scripts/fake-herdr.ts`; verifies no `/new` during the baseline, workspace

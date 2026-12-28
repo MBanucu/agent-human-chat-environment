@@ -55,6 +55,7 @@ import {
 	type FreebuffPromptBaseline,
 	type FreebuffSessionBaseline
 } from './lib/freebuff-session.ts';
+import { RecoveryManager } from './lib/session-recovery.ts';
 
 const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
@@ -84,6 +85,14 @@ const AUTO_POST_EMPTY_GRACE_MS = Number(
 	process.env.CHAT_BRIDGE_AUTO_POST_EMPTY_GRACE_MS ?? 3000
 );
 const SESSION_POLL_MS = Number(process.env.CHAT_BRIDGE_SESSION_POLL_MS ?? 1000);
+const RECOVERY_ENABLED = process.env.CHAT_BRIDGE_RECOVERY !== '0';
+const RECOVERY_DIR =
+	process.env.CHAT_BRIDGE_RECOVERY_DIR?.trim() ||
+	join(homedir(), '.local', 'state', 'herdr', 'plugins', 'mbanucu.freebuff-lifecycle', 'recovery');
+const RECOVERY_MAX_ATTEMPTS = Number(process.env.CHAT_BRIDGE_RECOVERY_MAX_ATTEMPTS ?? 3);
+const RECOVERY_BACKOFF_BASE_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_BACKOFF_BASE_MS ?? 5000);
+const RECOVERY_BACKOFF_MAX_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS ?? 60000);
+const RECOVERY_WAIT_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_WAIT_MS ?? 5000);
 // Intermediate transcript blocks are batched per agent: the window starts at the
 // first queued block of a batch and is not extended by newer blocks.
 const INTERMEDIATE_BATCH_MS = (() => {
@@ -167,6 +176,8 @@ const autoPostBaselines = new Map<string, FreebuffSessionBaseline>();
 const pendingAutoPosts = new Map<string, PendingAutoPost>();
 const cursors = new Map<string, number>();
 const clearMarkers = new Map<string, string | null>();
+const lastDeliveredMessageIds = new Map<string, number>();
+const lastRooms = new Map<string, { roomId: string; roomSlug: string }>();
 let rooms: Room[] = [];
 let watcherToken = '';
 
@@ -289,6 +300,9 @@ function loadState(): void {
 			outbox?: unknown;
 			autoPost?: unknown;
 			pendingAutoPosts?: unknown;
+			recoveries?: unknown;
+			lastDelivered?: unknown;
+			lastRooms?: unknown;
 		};
 		if (state.cursors && typeof state.cursors === 'object') {
 			for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
@@ -315,6 +329,21 @@ function loadState(): void {
 		}
 		loadAutoPostBaselines(state.autoPost);
 		loadPendingAutoPosts(state.pendingAutoPosts);
+		if (state.lastDelivered && typeof state.lastDelivered === 'object') {
+			for (const [name, id] of Object.entries(state.lastDelivered as Record<string, unknown>)) {
+				if (typeof id === 'number' && Number.isInteger(id)) lastDeliveredMessageIds.set(name, id);
+			}
+		}
+		if (state.lastRooms && typeof state.lastRooms === 'object') {
+			for (const [name, value] of Object.entries(state.lastRooms as Record<string, unknown>)) {
+				if (!value || typeof value !== 'object') continue;
+				const room = value as Record<string, unknown>;
+				if (typeof room.roomId === 'string' && typeof room.roomSlug === 'string') {
+					lastRooms.set(name, { roomId: room.roomId, roomSlug: room.roomSlug });
+				}
+			}
+		}
+		recoveryManager.load(state.recoveries);
 	} catch {
 		// first run
 	}
@@ -391,6 +420,9 @@ function saveState(): void {
 				),
 				autoPost: serializeAutoPostBaselines(),
 				pendingAutoPosts: Object.fromEntries(pendingAutoPosts),
+				recoveries: recoveryManager.serialize(),
+				lastDelivered: Object.fromEntries(lastDeliveredMessageIds),
+				lastRooms: Object.fromEntries(lastRooms),
 				updatedAt: new Date().toISOString()
 			},
 			null,
@@ -528,6 +560,58 @@ async function postAgentMessage(
 	log(`auto-post for ${name} in #${roomSlug} failed after acknowledging unread messages`);
 	return null;
 }
+
+const recoveryManager = new RecoveryManager(
+	{
+		runHerdr: (args, timeout) => run(HERDR_BIN, args, timeout),
+		pendingFor: (name) =>
+			[...(outbox.get(name)?.values() ?? [])].map((entry) => ({
+				messageId: entry.messageId,
+				roomId: entry.roomId,
+				roomSlug: entry.roomSlug,
+				roomClearedAt: entry.roomClearedAt
+			})),
+		resetPendingFor: (name) => {
+			const pending = outbox.get(name);
+			if (pending) {
+				for (const entry of pending.values()) {
+					entry.acceptedAt = undefined;
+					entry.probe = undefined;
+					entry.lastError = undefined;
+					entry.nextAttemptAt = Date.now();
+				}
+			}
+			// A recovered session has a new transcript and answer baseline.
+			autoPostBaselines.delete(name);
+			pendingAutoPosts.delete(name);
+			log(`reset ${pending?.size ?? 0} queued message(s) for ${name} to replay once after recovery`);
+		},
+		lastDeliveredMessageId: (name) => lastDeliveredMessageIds.get(name) ?? null,
+		postAlert: async (name, text) => {
+			const sender = agents.find((agent) => agent !== name) ?? agents[0];
+			const preferred = lastRooms.get(name);
+			const room = rooms.find((entry) => entry.id === preferred?.roomId) ?? rooms[0];
+			if (!sender || !room) {
+				log(`recovery alert for ${name} could not be posted: no sender or room`);
+				return;
+			}
+			await postAgentMessage(sender, room.id, room.slug, text, 'final');
+		},
+		saveState: () => saveState(),
+		log: (line) => log(line),
+		sleep: (ms) => sleep(ms),
+		now: () => Date.now()
+	},
+	{
+		signalsDir: RECOVERY_DIR,
+		maxAttempts: RECOVERY_MAX_ATTEMPTS,
+		backoffBaseMs: RECOVERY_BACKOFF_BASE_MS,
+		backoffMaxMs: RECOVERY_BACKOFF_MAX_MS,
+		oldPaneGoneTimeoutMs: RECOVERY_WAIT_MS,
+		verifyTimeoutMs: RECOVERY_WAIT_MS * 3,
+		pollMs: 100
+	}
+);
 
 type PendingIntermediate = {
 	blockKey: string;
@@ -953,6 +1037,8 @@ function markEntryDelivered(name: string, entry: OutboxEntry): void {
 	const pending = outbox.get(name);
 	pending?.delete(entry.messageId);
 	if (pending && pending.size === 0) outbox.delete(name);
+	lastDeliveredMessageIds.set(name, entry.messageId);
+	lastRooms.set(name, { roomId: entry.roomId, roomSlug: entry.roomSlug });
 	const baseline = autoPostBaselines.get(name);
 	if (baseline && AUTO_POST_ENABLED) {
 		pendingAutoPosts.set(name, {
@@ -980,6 +1066,7 @@ function markEntryDelivered(name: string, entry: OutboxEntry): void {
 async function pumpAgent(name: string): Promise<void> {
 	const pending = outbox.get(name);
 	if (!pending || pending.size === 0) return;
+	if (recoveryManager.isRecovering(name)) return;
 	const entries = [...pending.values()].sort((a, b) => a.messageId - b.messageId);
 	for (const entry of entries) {
 		if (!agents.includes(name)) return;
@@ -1324,6 +1411,13 @@ async function main(): Promise<void> {
 				await pollRoom(room);
 			} catch (error: unknown) {
 				log(`poll #${room.slug} error: ${errorMessage(error)}`);
+			}
+		}
+		if (RECOVERY_ENABLED) {
+			try {
+				await recoveryManager.poll();
+			} catch (error: unknown) {
+				log(`recovery poll error: ${errorMessage(error)}`);
 			}
 		}
 		scheduleOutboxPumps();
