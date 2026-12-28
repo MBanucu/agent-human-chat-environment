@@ -231,6 +231,9 @@ try {
 				!existsSync(join(workspacePath, 'nested')) &&
 				!readFileSync(agentsFile, 'utf8').includes('{{') &&
 				readFileSync(agentsFile, 'utf8').includes(`Freebuff ${name.split('-')[1]}`) &&
+				readFileSync(agentsFile, 'utf8').includes('Generated file') &&
+				readFileSync(agentsFile, 'utf8').includes('not authoritative') &&
+				readFileSync(agentsFile, 'utf8').includes('/tmp/test-chat-repo/scripts/agent-chat.ts whoami') &&
 				existsSync(chatSkill) &&
 				existsSync(memorySkill) &&
 				(statSync(workspacePath).mode & 0o777) === 0o700 &&

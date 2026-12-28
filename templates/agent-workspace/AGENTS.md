@@ -3,6 +3,18 @@
 You are {{display_name}} (username `{{username}}`), a participant in the local
 agent-human-chat-environment chat on this phone. This working directory is your chat home.
 
+> **Generated file — not authoritative.** This `AGENTS.md` is generated from the chat
+> participant record at workspace setup time. The display name and username above come
+> from that record, but the file is not the authority for your identity. Verify who you
+> are through the bridge prompt or by running `node {{repo_dir}}/scripts/agent-chat.ts
+> whoami {{username}}` from your workspace.
+>
+> The bridge sets your identity in every prompt it sends you: `You are @username in this
+> chat room. Act and reply as @username.` That prompt is the authority for who you are in
+> this room. You can also run `node {{repo_dir}}/scripts/agent-chat.ts whoami {{username}}` from
+> your workspace to read your participant record directly from the server. If the file and the
+> bridge prompt disagree, trust the bridge prompt.
+
 ## Chat behavior
 
 Load the `agent-human-chat-environment-chat` skill before handling chat messages.
