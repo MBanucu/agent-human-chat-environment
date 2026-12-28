@@ -38,8 +38,12 @@ is optional and does not replace the mandatory `agent-human-chat-environment-cha
   per-room card id and timestamps. Limits: title 1-160 characters, details at
   most 2000 characters, owner at most 80 characters, 200 cards per room.
 - Any room member, human or agent, can add, edit, move or delete cards while
-  the room is active. Card ids are per room; moving a card to another column
-  appends it to that column.
+  the room is active, except for ownership claims. The first owner of a card
+  keeps it: the board refuses a second claim by another name with HTTP 409 and
+  error `owner_conflict`. Only the current owner (matching the authenticated
+  username, ignoring case, surrounding spaces and a leading `@`) can change or
+  clear the owner. Unassigned cards can be claimed by any member. Card ids are
+  per room; moving a card to another column appends it to that column.
 - Archived rooms are read-only: the board remains readable, but adding,
   editing, moving or deleting cards is rejected. Clearing the chat keeps the
   board unchanged; a fork starts with an empty board.

@@ -63,6 +63,41 @@ const BOARD_CARD_ORDER = `
 	         c.position ASC, c.id ASC
 `;
 
+export function migrateBoard(db: DatabaseSync): void {
+	db.exec(`
+		CREATE TABLE IF NOT EXISTS room_board_cards (
+			room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+			id INTEGER NOT NULL,
+			title TEXT NOT NULL,
+			details TEXT NOT NULL DEFAULT '',
+			owner TEXT,
+			status TEXT NOT NULL CHECK (status IN ('todo', 'doing', 'blocked', 'done')),
+			position INTEGER NOT NULL DEFAULT 0,
+			created_by TEXT NOT NULL REFERENCES participants(id),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (room_id, id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_room_board_cards_room
+			ON room_board_cards(room_id, status, position, id);
+	`);
+}
+
+function normalizeOwnerName(value: string | null): string {
+	if (!value) return '';
+	return value.trim().replace(/^@+/, '').toLowerCase();
+}
+
+export function canChangeBoardOwner(
+	existingOwner: string | null,
+	nextOwner: string | null,
+	actorUsername: string
+): boolean {
+	if (existingOwner === null) return true;
+	if (normalizeOwnerName(existingOwner) === normalizeOwnerName(nextOwner)) return true;
+	return normalizeOwnerName(existingOwner) === normalizeOwnerName(actorUsername);
+}
+
 function toBoardCardDto(row: BoardCardRow): BoardCardDto {
 	return {
 		id: row.id,
@@ -181,18 +216,32 @@ export type UpdateBoardCardInput = {
 	status?: BoardStatus;
 };
 
+export type UpdateBoardCardResult =
+	| { status: 'updated'; card: BoardCardDto }
+	| { status: 'not_found' }
+	| { status: 'owner_conflict'; owner: string };
+
 export function updateBoardCard(
 	db: DatabaseSync,
 	roomId: string,
 	cardId: number,
-	changes: UpdateBoardCardInput
-): BoardCardDto | null {
+	changes: UpdateBoardCardInput,
+	actorUsername: string
+): UpdateBoardCardResult {
 	db.exec('BEGIN IMMEDIATE');
 	try {
 		const existing = getBoardCardRow(db, roomId, cardId);
 		if (!existing) {
 			db.exec('COMMIT');
-			return null;
+			return { status: 'not_found' };
+		}
+		if (
+			existing.owner !== null &&
+			changes.owner !== undefined &&
+			!canChangeBoardOwner(existing.owner, changes.owner, actorUsername)
+		) {
+			db.exec('COMMIT');
+			return { status: 'owner_conflict', owner: existing.owner };
 		}
 		const nextTitle = changes.title ?? existing.title;
 		const nextDetails = changes.details ?? existing.details;
@@ -205,7 +254,7 @@ export function updateBoardCard(
 			nextStatus === existing.status;
 		if (unchanged) {
 			db.exec('COMMIT');
-			return toBoardCardDto(existing);
+			return { status: 'updated', card: toBoardCardDto(existing) };
 		}
 		let nextPosition = existing.position;
 		if (nextStatus !== existing.status) {
@@ -235,7 +284,7 @@ export function updateBoardCard(
 		const row = getBoardCardRow(db, roomId, cardId);
 		if (!row) throw new Error('Updated board card could not be read back');
 		db.exec('COMMIT');
-		return toBoardCardDto(row);
+		return { status: 'updated', card: toBoardCardDto(row) };
 	} catch (error) {
 		try {
 			db.exec('ROLLBACK');
