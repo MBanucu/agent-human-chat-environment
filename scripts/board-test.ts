@@ -151,13 +151,14 @@ const agentCardRes = await call<BoardCardResponse>(
 	agentHeaders,
 	'POST',
 	`/api/rooms/${room.id}/plugins/board/cards`,
-	{ title: 'Draft plan', owner: 'freebuff-2', status: 'doing' }
+	{ title: 'Draft plan', owner: agentName, status: 'doing' }
 );
 const agentCard = agentCardRes.data.card;
 check(
 	'agent adds a card without a chat lock even while it has unread messages',
 	agentCardRes.status === 201 &&
 		agentCard?.id === 2 &&
+		agentCard.owner === agentName &&
 		agentCard.status === 'doing' &&
 		agentCard.position === 0 &&
 		agentCard.created_by?.username === agentName,
@@ -196,21 +197,79 @@ const updatedCardRes = await call<BoardCardResponse>(
 	{
 		title: 'Collect updated requirements',
 		details: 'updated details',
-		owner: 'freebuff-2',
 		status: 'blocked'
 	}
 );
 const updatedCard = updatedCardRes.data.card;
 check(
-	'agent edits a card and moves it to another column',
+	'agent edits a card and moves it to another column without claiming it',
 	updatedCardRes.status === 200 &&
 		updatedCard?.title === 'Collect updated requirements' &&
 		updatedCard.details === 'updated details' &&
-		updatedCard.owner === 'freebuff-2' &&
+		updatedCard.owner === 'freebuff-1' &&
 		updatedCard.status === 'blocked' &&
 		updatedCard.position === 0 &&
 		Date.parse(updatedCard.updated_at) >= Date.parse(updatedCard.created_at),
 	`status ${updatedCardRes.status}`
+);
+
+const ownerConflict = await call<ErrorResponse & { owner?: string }>(
+	agentHeaders,
+	'PATCH',
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
+	{ owner: 'freebuff-2' }
+);
+check(
+	'second claim by another agent name is refused',
+	ownerConflict.status === 409 &&
+		ownerConflict.data.error === 'owner_conflict' &&
+		ownerConflict.data.owner === 'freebuff-1',
+	`status ${ownerConflict.status}`
+);
+
+const ownerClearConflict = await call<ErrorResponse & { owner?: string }>(
+	agentHeaders,
+	'PATCH',
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
+	{ owner: null }
+);
+check(
+	'another agent name cannot clear an existing owner',
+	ownerClearConflict.status === 409 && ownerClearConflict.data.error === 'owner_conflict'
+);
+
+const humanOwnerConflict = await call<ErrorResponse & { owner?: string }>(
+	humanHeaders,
+	'PATCH',
+	`/api/rooms/${room.id}/plugins/board/cards/1`,
+	{ owner: 'freebuff-2' }
+);
+check(
+	'a different human name cannot overwrite an existing owner',
+	humanOwnerConflict.status === 409 && humanOwnerConflict.data.error === 'owner_conflict'
+);
+
+const ownerStillFirstClaim = await call<RoomBoardResponse>(
+	humanHeaders,
+	'GET',
+	`/api/rooms/${room.id}/plugins/board`
+);
+check(
+	'refused claims leave the first owner in place',
+	ownerStillFirstClaim.status === 200 &&
+		ownerStillFirstClaim.data.cards.find((card) => card.id === 1)?.owner === 'freebuff-1'
+);
+
+const ownerHandoff = await call<BoardCardResponse>(
+	agentHeaders,
+	'PATCH',
+	`/api/rooms/${room.id}/plugins/board/cards/2`,
+	{ owner: 'freebuff-2' }
+);
+check(
+	'the current owner can hand the card to another name',
+	ownerHandoff.status === 200 && ownerHandoff.data.card?.owner === 'freebuff-2',
+	`status ${ownerHandoff.status}`
 );
 
 const reordered = await call<RoomBoardResponse>(

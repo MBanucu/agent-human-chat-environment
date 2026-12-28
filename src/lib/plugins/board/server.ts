@@ -6,6 +6,7 @@ import {
 	deleteBoardCard,
 	getRoomBoard,
 	isBoardStatus,
+	migrateBoard,
 	updateBoardCard,
 	type BoardStatus,
 	type UpdateBoardCardInput
@@ -25,23 +26,7 @@ function parseCardId(raw: string | undefined): number | null {
 }
 
 function migrate(db: DatabaseSync): void {
-	db.exec(`
-		CREATE TABLE IF NOT EXISTS room_board_cards (
-			room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-			id INTEGER NOT NULL,
-			title TEXT NOT NULL,
-			details TEXT NOT NULL DEFAULT '',
-			owner TEXT,
-			status TEXT NOT NULL CHECK (status IN ('todo', 'doing', 'blocked', 'done')),
-			position INTEGER NOT NULL DEFAULT 0,
-			created_by TEXT NOT NULL REFERENCES participants(id),
-			created_at TEXT NOT NULL,
-			updated_at TEXT NOT NULL,
-			PRIMARY KEY (room_id, id)
-		);
-		CREATE INDEX IF NOT EXISTS idx_room_board_cards_room
-			ON room_board_cards(room_id, status, position, id);
-	`);
+	migrateBoard(db);
 }
 
 function handleCreate(ctx: PluginRequestContext): Response {
@@ -133,10 +118,13 @@ function handleUpdate(ctx: PluginRequestContext, cardId: number): Response {
 	}
 	if (Object.keys(changes).length === 0) return json({ error: 'no_fields' }, 400);
 
-	const card = updateBoardCard(ctx.db, ctx.roomId, cardId, changes);
-	if (!card) return json({ error: 'not_found' }, 404);
+	const result = updateBoardCard(ctx.db, ctx.roomId, cardId, changes, ctx.auth.username);
+	if (result.status === 'not_found') return json({ error: 'not_found' }, 404);
+	if (result.status === 'owner_conflict') {
+		return json({ error: 'owner_conflict', owner: result.owner }, 409);
+	}
 	ctx.notify();
-	return json({ card });
+	return json({ card: result.card });
 }
 
 function handleDelete(ctx: PluginRequestContext, cardId: number): Response {
