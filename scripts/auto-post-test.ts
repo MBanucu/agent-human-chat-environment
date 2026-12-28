@@ -367,20 +367,41 @@ async function waitForPrompts(count: number, label: string, timeoutMs = 5000): P
 	return ok;
 }
 
-try {
-	child = spawn(process.execPath, [bridgePath], {
+function startBridge(): ChildProcess {
+	const next = spawn(process.execPath, [bridgePath], {
 		env: bridgeEnv,
 		stdio: ['ignore', 'pipe', 'pipe']
 	});
-	child.stdout?.on('data', (chunk: Buffer) => {
+	next.stdout?.on('data', (chunk: Buffer) => {
 		stdout += String(chunk);
 	});
-	child.stderr?.on('data', (chunk: Buffer) => {
+	next.stderr?.on('data', (chunk: Buffer) => {
 		stderr += String(chunk);
 	});
-	child.on('error', (error) => {
+	next.on('error', (error) => {
 		stderr += `${error.message}\n`;
 	});
+	return next;
+}
+
+async function stopBridge(proc: ChildProcess): Promise<void> {
+	if (proc.exitCode !== null) return;
+	proc.kill('SIGTERM');
+	await Promise.race([
+		new Promise<void>((resolve) => proc.once('exit', () => resolve())),
+		sleep(2000)
+	]);
+	if (proc.exitCode === null) {
+		proc.kill('SIGKILL');
+		await Promise.race([
+			new Promise<void>((resolve) => proc.once('exit', () => resolve())),
+			sleep(1000)
+		]);
+	}
+}
+
+try {
+	child = startBridge();
 
 	const started = await waitFor(
 		() => stdout.includes('bridge started'),
@@ -692,22 +713,95 @@ try {
 		promptBlocks().at(-1)?.split('\n')[0] ?? 'no prompt'
 	);
 
+	// Regression: a restart during an active turn must not leave the finished
+	// answer unposted until some later room message arrives.
+	const promptsBeforeRestart = promptBlocks().length;
+	const restartMessage = addMessage('michael', 'Question while the bridge restarts');
+	const restartPrompted = await waitForPrompts(
+		promptsBeforeRestart + 1,
+		'prompt for the restart regression message'
+	);
+	const restartConfirmed = await waitFor(
+		() => stdout.includes(`prompt confirmed for ${agentName} with message id ${restartMessage.id}`),
+		5000,
+		'prompt delivery confirmation before restart'
+	);
+	let persistedPending: unknown = null;
+	try {
+		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+			pendingAutoPosts?: Record<string, unknown>;
+		};
+		persistedPending = persisted.pendingAutoPosts?.[agentName] ?? null;
+	} catch {
+		persistedPending = null;
+	}
+	check(
+		'bridge persists the pending auto-post job when the prompt is confirmed',
+		restartPrompted &&
+			restartConfirmed &&
+			persistedPending !== null &&
+			typeof persistedPending === 'object' &&
+			(persistedPending as { afterMessageId?: unknown }).afterMessageId === restartMessage.id,
+		JSON.stringify(persistedPending)
+	);
+
+	// Stop the bridge while the turn is still running, write the final answer
+	// while it is down, then start it again without sending a new room message.
+	await stopBridge(child);
+	child = null;
+	writeAssistantMessage('ai-restart-answer', [
+		{ type: 'text', textType: 'text', content: 'Answer completed while the bridge was down' }
+	]);
+	const autoPostMessagesBeforeRestart = autoPostMessages;
+	const startsBeforeRestart = (stdout.match(/bridge started/g) ?? []).length;
+	child = startBridge();
+	const restarted = await waitFor(
+		() => (stdout.match(/bridge started/g) ?? []).length > startsBeforeRestart,
+		10000,
+		'bridge restart'
+	);
+	const resumed = await waitFor(
+		() => stdout.includes(`resuming pending auto-post for ${agentName} in #general`),
+		5000,
+		'pending auto-post resumption on startup'
+	);
+	const restartAutoPosted = await waitFor(
+		() =>
+			messages.some(
+				(message) =>
+					message.author.username === agentName &&
+					message.body === 'Answer completed while the bridge was down'
+			),
+		8000,
+		'auto-posted answer after restart during an active turn'
+	);
+	check(
+		'bridge posts the completed answer after a restart during an active turn without a new room message',
+		restarted && resumed && restartAutoPosted && autoPostMessages === autoPostMessagesBeforeRestart + 1,
+		`restarted=${restarted} resumed=${resumed} posted=${restartAutoPosted} auto posts=${autoPostMessages}`
+	);
+	let pendingAfterRestart: unknown = null;
+	try {
+		const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+			pendingAutoPosts?: Record<string, unknown>;
+		};
+		pendingAfterRestart = persisted.pendingAutoPosts?.[agentName] ?? null;
+	} catch {
+		pendingAfterRestart = null;
+	}
+	check(
+		'bridge clears the pending auto-post job after posting the answer',
+		pendingAfterRestart === null,
+		JSON.stringify(pendingAfterRestart)
+	);
+
 	const output = `${stdout}\n${stderr}`;
 	check(
 		'bridge output does not contain token contents',
 		!output.includes(agentToken)
 	);
 } finally {
-	if (child) {
-		if (child.exitCode === null) {
-			child.kill('SIGTERM');
-			await Promise.race([
-				new Promise<void>((resolve) => child?.once('exit', () => resolve())),
-				sleep(2000)
-			]);
-			if (child.exitCode === null) child.kill('SIGKILL');
-		}
-	}
+	if (child) await stopBridge(child);
 	await new Promise<void>((resolve) => server.close(() => resolve()));
 	rmSync(root, { recursive: true, force: true });
 }
