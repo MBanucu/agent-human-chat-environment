@@ -1,0 +1,20 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# termux-services runit service: muse-wake streams #general SSE and wakes Muse per message.
+set -eu
+exec 2>&1
+
+HOME="${HOME:-/data/data/com.termux/files/home}"
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+PATH="$PREFIX/bin:$HOME/.local/bin:$PATH"
+export HOME PREFIX PATH
+
+ENV_FILE="$HOME/.config/agent-human-chat-environment/muse-wake.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  . "$ENV_FILE"
+  set +a
+fi
+
+APP_DIR="$HOME/projects/agent-human-chat-environment"
+cd "$APP_DIR"
+exec "$PREFIX/bin/node" scripts/muse-wake.ts

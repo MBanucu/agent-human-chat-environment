@@ -629,7 +629,7 @@ reply. The service reconnects with backoff and exits cleanly on SIGTERM/SIGINT.
 per-message queueing, reply posting, long-reply chunking, no-reply suppression,
 first-start baseline, replay, reconnect, clear cancellation, shutdown and config
 checks against a local SSE stub and a fake `muse-cli`;
-`scripts/provision-agents-test.ts` covers the provisioning flags and backfill.
+The Termux runit unit lives at `ops/termux-services/sv/muse-wake`; its run script sources `~/.config/agent-human-chat-environment/muse-wake.env` for `MUSE_WAKE_THREAD` and uses the canonical token and state defaults. On first start it baselines from the latest recent message so an API-capped backlog is never replayed. `scripts/provision-agents-test.ts` covers the provisioning flags and backfill.
 
 ### Hermes memory helper (read-only)
 
