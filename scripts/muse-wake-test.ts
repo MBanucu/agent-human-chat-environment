@@ -60,7 +60,7 @@ function cliCalls(): { args: string[]; prompt: string; start: number; end: numbe
 		end: ends[index]?.t ?? null
 	}));
 }
-function idsIn(prompt: string): string[] {
+function idsIn(prompt: string): string {
 	return (prompt.match(/#\d+/g) ?? []).join(',');
 }
 
@@ -68,6 +68,12 @@ const messageEvent = (id: number, username: string, body: string): string =>
 	`id: ${id}\nevent: message\ndata: ${JSON.stringify({ id, body, author: { username } })}\n\n`;
 
 let currentStream: ServerResponse | null = null;
+function writeEvent(text: string): void {
+	writeEvent(text);
+}
+function endStream(): void {
+	endStream();
+}
 const afterValues: string[] = [];
 const server = createServer((req, res) => {
 	const url = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -166,8 +172,8 @@ try {
 	wake = startWake();
 	check('connects to the event stream', await waitFor(() => currentStream !== null, 5000));
 	check('first start baselines at latest history id 11', afterValues[0] === '11', JSON.stringify(afterValues));
-	currentStream?.write(messageEvent(11, 'michael', 'history two'));
-	currentStream?.write(messageEvent(12, 'michael', 'new hello'));
+	writeEvent(messageEvent(11, 'michael', 'history two'));
+	writeEvent(messageEvent(12, 'michael', 'new hello'));
 	check('wakes on a new message from michael', await waitFor(() => cliCalls().length === 1, 3000));
 	check(
 		'prompt has the new id and not the replayed baseline',
@@ -183,29 +189,29 @@ try {
 	);
 
 	// Policy and self-skip.
-	currentStream?.write(messageEvent(13, 'hermes', 'no mention here'));
-	currentStream?.write(messageEvent(14, 'muse', 'my own reply'));
-	currentStream?.write(messageEvent(15, 'guest', 'hello all'));
+	writeEvent(messageEvent(13, 'hermes', 'no mention here'));
+	writeEvent(messageEvent(14, 'muse', 'my own reply'));
+	writeEvent(messageEvent(15, 'guest', 'hello all'));
 	await sleep(500);
 	check('does not wake for other agents, muse itself, or plain human chatter', cliCalls().length === 1);
-	currentStream?.write(messageEvent(16, 'freebuff-24', 'hey @MUSE please look'));
+	writeEvent(messageEvent(16, 'freebuff-24', 'hey @MUSE please look'));
 	check('wakes on an explicit @muse mention from an agent', await waitFor(() => cliCalls().length === 2, 3000));
 	check('mention prompt has id 16', idsIn(cliCalls()[1]?.prompt ?? '') === '#16', idsIn(cliCalls()[1]?.prompt ?? ''));
 
 	// Reconnect: replay at or below the cursor is ignored, new burst coalesces and serialises.
-	currentStream?.end();
+	endStream();
 	check('reconnects after the stream ends', await waitFor(() => afterValues.length === 2, 5000));
 	check('reconnect resumes after cursor 16', afterValues[1] === '16', JSON.stringify(afterValues));
-	currentStream?.write(messageEvent(16, 'freebuff-24', 'hey @MUSE please look'));
-	currentStream?.write(messageEvent(17, 'michael', 'sleepy one'));
+	writeEvent(messageEvent(16, 'freebuff-24', 'hey @MUSE please look'));
+	writeEvent(messageEvent(17, 'michael', 'sleepy one'));
 	await sleep(80);
-	currentStream?.write(messageEvent(18, 'michael', 'sleepy two'));
+	writeEvent(messageEvent(18, 'michael', 'sleepy two'));
 	check(
 		'burst of qualifying messages is coalesced into one call',
 		await waitFor(() => cliCalls().length === 3, 3000) && idsIn(cliCalls()[2]?.prompt ?? '') === '#17,#18',
 		idsIn(cliCalls()[2]?.prompt ?? '')
 	);
-	currentStream?.write(messageEvent(19, 'michael', 'sleepy three'));
+	writeEvent(messageEvent(19, 'michael', 'sleepy three'));
 	check('second batch is queued while a turn is in flight', await waitFor(() => cliCalls().length === 4, 4000));
 	const calls = cliCalls();
 	check(
@@ -216,19 +222,19 @@ try {
 	check('queued call has id 19', idsIn(cliCalls()[3]?.prompt ?? '') === '#19', idsIn(cliCalls()[3]?.prompt ?? ''));
 
 	// Clear resets the cursor and a new message with id 1 wakes.
-	currentStream?.end();
+	endStream();
 	check('reconnects again', await waitFor(() => afterValues.length === 3, 5000));
 	check('cursor persisted at 19', afterValues[2] === '19', JSON.stringify(afterValues));
-	currentStream?.write('id: 0\nevent: clear\ndata: {"archive_id":1}\n\n');
+	writeEvent('id: 0\nevent: clear\ndata: {"archive_id":1}\n\n');
 	await sleep(100);
-	currentStream?.write(messageEvent(1, 'michael', 'after clear'));
+	writeEvent(messageEvent(1, 'michael', 'after clear'));
 	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 5, 3000));
 	check('post-clear call has id 1', idsIn(cliCalls()[4]?.prompt ?? '') === '#1', idsIn(cliCalls()[4]?.prompt ?? ''));
 
 	// Shutdown kills an in-flight muse-cli child.
-	currentStream?.end();
+	endStream();
 	check('reconnects before shutdown check', await waitFor(() => afterValues.length === 4, 5000));
-	currentStream?.write(messageEvent(2, 'michael', 'slowsleeper task'));
+	writeEvent(messageEvent(2, 'michael', 'slowsleeper task'));
 	check(
 		'slow muse-cli turn started',
 		await waitFor(() => cliRecords().some((record) => record.phase === 'start' && record.args[record.args.length - 1]?.includes('slowsleeper')), 3000)
