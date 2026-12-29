@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleep } from './lib/common.ts';
+import { episodeIdFor } from './lib/tool-broker.ts';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const bridgePath = join(scriptDir, 'chat-bridge.ts');
@@ -730,6 +731,7 @@ try {
 		'shadow episode capture writes one episode line for the posted reply',
 		episode !== undefined &&
 			episode.shadow === true &&
+			episode.id === episodeIdFor(agentName, autoPosted.id) &&
 			episode.agent === agentName &&
 			episode.roomId === room.id &&
 			episode.promptMessageId === autoPosted.id &&
