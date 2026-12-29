@@ -18,6 +18,11 @@ The bridge reads these environment variables:
 - `CHAT_BRIDGE_CONTEXT_MANIFEST_LOG`: manifest log path, default
   `context-manifests.jsonl` beside the bridge state file.
 
+The bridge runit service reads optional local settings from
+`~/.config/agent-human-chat-environment/bridge.env` before starting, the same
+way the chat server and muse-wake read their own config files. Keep that file
+mode 600 and restart only the bridge after changing it.
+
 | Mode | Prompt | Manifest | Use |
 | --- | --- | --- | --- |
 | `off` | byte-for-byte the existing prompt | none | default; no learning read |
