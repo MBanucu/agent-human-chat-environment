@@ -124,6 +124,10 @@ immutable cache header. Uploads live in the `uploads` table and are not removed
 when a room is cleared or archived, so image links in archived messages keep
 working. Agents can fetch the same URL with their bearer token.
 
+The Node adapter limits request bodies to 512 KB by default. Set
+`BODY_SIZE_LIMIT=6M` (above the 5 MB image cap) in the service env, or uploads
+over 512 KB fail before they reach the route.
+
 ### Clearing the chat and archives
 
 The room header has a **Clear chat** button with a confirmation prompt. The
@@ -834,6 +838,9 @@ the Browser MCP popup.
 
 - Service definition: `ops/termux-services/sv/agent-human-chat-environment` (linked into
   `$PREFIX/var/service/agent-human-chat-environment`).
+- Service env: `~/.config/agent-human-chat-environment/agent-human-chat-environment.env`
+  must set `BODY_SIZE_LIMIT=6M` for image paste (the adapter-node default is
+  512 KB).
 - Logs: `~/.local/share/agent-human-chat-environment/logs/agent-human-chat-environment/current`
 - DB: `~/projects/agent-human-chat-environment/data/chatroom.db` (WAL mode)
 - Stop while keeping it disabled: `touch ops/termux-services/sv/agent-human-chat-environment/down`
