@@ -522,7 +522,10 @@ join is the baseline and only newer messages are unread.
   participant, forwards each message immediately to all connected agents except
   the author in the format `#<message_id> / @<username>` followed by a `---`
   delimiter line, a blank line and the message body, and prompts them via
-  `herdr agent prompt <name> ...`. Mentions no longer change routing. Each
+  `herdr agent prompt <name> ...`. Mentions no longer change routing. Bridge
+  progress messages (`[intermediate progress update ...]`) stay in the room as
+  status and are not routed, so one agent's progress does not start a turn for
+  another agent. Each
   incoming chat message is submitted as its own prompt as soon as the bridge
   polls it: there is no batching, no per-agent queue waiting for a turn to end,
   and no `--wait`, so messages arriving while an agent is working are injected
@@ -543,7 +546,8 @@ join is the baseline and only newer messages are unread.
   new AI message in transcript order, queues its `text` blocks before the last
   `tool` block and flushes them as one labelled, timestamped intermediate
   progress message per batch (reasoning blocks are ignored and already posted
-  blocks are not repeated). A batch stays queued for 30 seconds from its first
+  blocks are not repeated). A posted progress message is not routed to other
+  agents. A batch stays queued for 30 seconds from its first
   block; newer blocks never extend the window. It also flushes at once when the
   turn ends or the final answer is ready, on an explicit @mention of another
   participant, on an error, blocker or risky/irreversible step, and when adding
