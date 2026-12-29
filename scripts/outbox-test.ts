@@ -787,6 +787,7 @@ try {
 				'a turn error writes a failure episode with no reply message',
 		errorPrompted &&
 		errorAccepted &&
+		errorConfirmed &&
 		errorEpisodeFound &&
 			failureEpisode?.result === 'failure' &&
 			failureEpisode?.replyMessageId === null &&
