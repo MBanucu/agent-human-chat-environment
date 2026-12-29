@@ -603,6 +603,52 @@ try {
 		);
 	}
 
+	// 6b. An accepted prompt with no transcript match is retried after the
+	// confirm timeout when herdr reports the agent as idle or done. herdr uses
+	// 'done' for an idle agent, so 'done' must trigger the retry too.
+	for (const status of ['idle', 'done']) {
+		setHerdrAgentStatus(status);
+		const retryBaselinePrompts = promptBlocksFor(nextMessageId).length;
+		const retried = addMessage(`Outbox ${status} agent retry`);
+		const retriedPrompted = await waitFor(
+			() => promptBlocksFor(retried.id).length > retryBaselinePrompts,
+			5000,
+			`${status} agent first prompt`
+		);
+		const retriedAccepted = await waitFor(
+			() =>
+				outboxEntry(retried.id) !== undefined &&
+				typeof outboxEntry(retried.id)?.acceptedAt === 'number',
+			5000,
+			`${status} agent first accept`
+		);
+		// The fake herdr marks an agent working on prompt; set the reported
+		// status back to idle/done, as herdr does when a prompt is accepted but
+		// not taken, so the retry gate sees the agent as idle.
+		if (retriedAccepted) setHerdrAgentStatus(status);
+		const retriedAgain = await waitFor(
+			() => promptBlocksFor(retried.id).length > retryBaselinePrompts + 1,
+			5000,
+			`${status} agent retry prompt`
+		);
+		check(
+			`an agent reported ${status} gets the prompt again after the confirm timeout`,
+			retriedPrompted && retriedAccepted && retriedAgain,
+			`prompts=${promptBlocksFor(retried.id).length - retryBaselinePrompts}`
+		);
+		echoPromptToTranscript(retried.id);
+		const retriedConfirmed = await waitFor(
+			() => outboxEntry(retried.id) === undefined,
+			5000,
+			`${status} agent retry confirmed`
+		);
+		setHerdrAgentStatus('idle');
+		check(
+			`the retried prompt for an agent reported ${status} is confirmed once the transcript has the header`,
+			retriedConfirmed
+		);
+	}
+
 	// 7. Accepted entry confirmed after a restart must still auto-post the reply.
 	await stopBridge();
 	bridgeEnv.CHAT_BRIDGE_AUTO_POST = '1';

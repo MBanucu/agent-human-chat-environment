@@ -60,6 +60,7 @@ import {
 import {
 	freebuffAgentActivity,
 	HerdrStateSubscription,
+	normalizeHerdrStatus,
 	parseHerdrAgentList,
 	resolveHerdrSocketPath,
 	type HerdrAgentSnapshot
@@ -1254,7 +1255,9 @@ async function pumpAgent(name: string): Promise<void> {
 			// queue drains, so retry only when herdr reports the agent idle
 			// with no delivery evidence. A missing snapshot keeps it pending.
 			const agentState = await readHerdrAgentSnapshot(name);
-			const canRetry = agentState !== null && agentState.status === 'idle';
+			// herdr reports 'done' for an idle agent, so normalize the status first;
+			// 'unknown' must not count as idle and must keep the entry pending.
+			const canRetry = agentState !== null && normalizeHerdrStatus(agentState.status) === 'idle';
 			if (!canRetry) continue;
 			entry.acceptedAt = undefined;
 			entry.nextAttemptAt = now + retryDelayMs(Math.max(1, entry.attempts));
