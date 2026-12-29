@@ -58,6 +58,19 @@ import {
 	type FreebuffSessionBaseline
 } from './lib/freebuff-session.ts';
 import { RecoveryManager, resolveRecoveryDir } from './lib/session-recovery.ts';
+import {
+	activeExplicitState,
+	allAgentsIdle,
+	decideIdlePoll,
+	effectiveAgentState,
+	idlePollPayload,
+	isPollOpen,
+	loadAgentStates,
+	loadExplicitStates,
+	saveAgentStates,
+	type AgentActivityState,
+	type AgentStateRecord
+} from './lib/agent-state.ts';
 
 const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
@@ -95,6 +108,15 @@ const RECOVERY_BACKOFF_MAX_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_BACKOFF_
 const RECOVERY_WAIT_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_WAIT_MS ?? 5000);
 const RECOVERY_MAX_SIGNAL_AGE_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_MAX_SIGNAL_AGE_MS ?? 300000);
 const RECOVERY_MAX_FRESH_RUNS = Number(process.env.CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS ?? 1);
+const AGENT_STATE_FILE =
+	process.env.CHAT_AGENT_STATE?.trim() || join(dirname(STATE_FILE), 'agent-state.json');
+const IDLE_POLL_ENABLED = process.env.CHAT_BRIDGE_IDLE_POLL !== '0';
+const IDLE_POLL_MS = Number(process.env.CHAT_BRIDGE_IDLE_POLL_MS ?? 300000);
+const IDLE_POLL_COOLDOWN_MS = Number(process.env.CHAT_BRIDGE_IDLE_POLL_COOLDOWN_MS ?? 6 * 60 * 60 * 1000);
+const IDLE_POLL_OPEN_WINDOW_MS = Number(
+	process.env.CHAT_BRIDGE_IDLE_POLL_OPEN_WINDOW_MS ?? 24 * 60 * 60 * 1000
+);
+const IDLE_POLL_ROOM_SLUG = process.env.CHAT_BRIDGE_IDLE_POLL_ROOM?.trim() || 'general';
 // Intermediate transcript blocks are batched per agent: the window starts at the
 // first queued block of a batch and is not extended by newer blocks.
 const INTERMEDIATE_BATCH_MS = (() => {
@@ -180,6 +202,13 @@ const cursors = new Map<string, number>();
 const clearMarkers = new Map<string, string | null>();
 const lastDeliveredMessageIds = new Map<string, number>();
 const lastRooms = new Map<string, { roomId: string; roomSlug: string }>();
+const activeAutoPosts = new Set<string>();
+const agentLastActive = new Map<string, string>();
+const effectiveStates: Record<string, AgentStateRecord> = {};
+const roomActivity = new Map<string, { lastHumanMessageId: number; lastAgentMessageId: number }>();
+const lastIdlePollAt = new Map<string, number>();
+const idleSinceByRoom = new Map<string, number | null>();
+let idlePollArmed = true;
 let rooms: Room[] = [];
 let watcherToken = '';
 
@@ -305,6 +334,8 @@ function loadState(): void {
 			recoveries?: unknown;
 			lastDelivered?: unknown;
 			lastRooms?: unknown;
+			activity?: unknown;
+			idlePolls?: unknown;
 		};
 		if (state.cursors && typeof state.cursors === 'object') {
 			for (const [roomId, cursor] of Object.entries(state.cursors as Record<string, unknown>)) {
@@ -343,6 +374,25 @@ function loadState(): void {
 				if (typeof room.roomId === 'string' && typeof room.roomSlug === 'string') {
 					lastRooms.set(name, { roomId: room.roomId, roomSlug: room.roomSlug });
 				}
+			}
+		}
+		if (state.activity && typeof state.activity === 'object') {
+			for (const [roomId, value] of Object.entries(state.activity as Record<string, unknown>)) {
+				if (!value || typeof value !== 'object') continue;
+				const record = value as Record<string, unknown>;
+				const human = record.lastHumanMessageId;
+				const agent = record.lastAgentMessageId;
+				if (Number.isInteger(human) && Number.isInteger(agent)) {
+					roomActivity.set(roomId, {
+						lastHumanMessageId: human as number,
+						lastAgentMessageId: agent as number
+					});
+				}
+			}
+		}
+		if (state.idlePolls && typeof state.idlePolls === 'object') {
+			for (const [roomId, value] of Object.entries(state.idlePolls as Record<string, unknown>)) {
+				if (typeof value === 'number' && Number.isFinite(value)) lastIdlePollAt.set(roomId, value);
 			}
 		}
 		recoveryManager.load(state.recoveries);
@@ -452,6 +502,8 @@ function saveState(): void {
 			recoveries: recoveryManager.serialize(),
 			lastDelivered: Object.fromEntries(lastDeliveredMessageIds),
 			lastRooms: Object.fromEntries(lastRooms),
+			activity: Object.fromEntries(roomActivity),
+			idlePolls: Object.fromEntries(lastIdlePollAt),
 			updatedAt: new Date().toISOString()
 		},
 		null,
@@ -955,6 +1007,7 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 			// The previous job already logged its own failure.
 		})
 		.then(async () => {
+			activeAutoPosts.add(name);
 			try {
 				const settled = await autoPostAnswer(
 					name,
@@ -978,6 +1031,7 @@ function scheduleAutoPost(name: string, job: AutoPostJob): void {
 			} catch (error: unknown) {
 				log(`auto-post error for ${name} in #${job.roomSlug}: ${errorMessage(error)}`);
 			} finally {
+				activeAutoPosts.delete(name);
 				// Persist processed message ids so a restart does not repost them.
 				saveState();
 			}
@@ -1246,6 +1300,10 @@ async function pollRoom(room: Room): Promise<void> {
 	let changed = false;
 	for (const message of messages) {
 		if (message.id <= (cursors.get(room.id) ?? 0)) continue;
+		const activity = roomActivity.get(room.id) ?? { lastHumanMessageId: 0, lastAgentMessageId: 0 };
+		if (message.author.kind === 'human') activity.lastHumanMessageId = message.id;
+		else activity.lastAgentMessageId = message.id;
+		roomActivity.set(room.id, activity);
 		if (isHermesAdapterNotice(message)) {
 			log(
 				`ignored message ${message.id} in #${room.slug} from ${message.author.username}: Hermes gateway notice is not actionable`
@@ -1279,6 +1337,7 @@ async function pollRoom(room: Room): Promise<void> {
 		saveState();
 		cursors.set(room.id, message.id);
 		changed = true;
+		noteActivity();
 		log(
 			`routed message ${message.id} in #${room.slug} from ${message.author.username} to ${targets.join(',')}${persisted ? '' : ' (already queued)'}`
 		);
@@ -1435,6 +1494,161 @@ function resumePendingAutoPosts(): void {
 	}
 }
 
+function noteActivity(): void {
+	idlePollArmed = true;
+	idleSinceByRoom.clear();
+}
+
+function agentIsWorking(name: string): boolean {
+	if (activeAutoPosts.has(name)) return true;
+	const pending = outbox.get(name);
+	if (pending) {
+		for (const entry of pending.values()) {
+			if (entry.acceptedAt !== undefined) return true;
+		}
+	}
+	return false;
+}
+
+function workingTaskFor(name: string): string | null {
+	const pending = outbox.get(name);
+	if (pending) {
+		for (const entry of pending.values()) {
+			if (entry.acceptedAt !== undefined) {
+				return `working on message #${entry.messageId} in #${entry.roomSlug}`;
+			}
+		}
+	}
+	const autoPost = pendingAutoPosts.get(name);
+	if (activeAutoPosts.has(name) && autoPost) {
+		return `finishing reply to message #${autoPost.afterMessageId} in #${autoPost.roomSlug}`;
+	}
+	return activeAutoPosts.has(name) ? 'finishing a reply' : null;
+}
+
+function refreshAgentStates(now = Date.now()): void {
+	const existing = loadAgentStates(AGENT_STATE_FILE);
+	const overrides = loadExplicitStates(AGENT_STATE_FILE);
+	let changed = false;
+	let anyWorking = false;
+	const updatedAt = new Date(now).toISOString();
+	const nextAgents: Record<string, AgentStateRecord> = {};
+	for (const name of agents) {
+		const working = agentIsWorking(name);
+		if (working) anyWorking = true;
+		const override = activeExplicitState(overrides, name, now);
+		const state: AgentActivityState = effectiveAgentState(working, override);
+		let lastActive = agentLastActive.get(name) ?? existing.agents[name]?.last_active_at ?? null;
+		if (working) {
+			lastActive = updatedAt;
+			agentLastActive.set(name, updatedAt);
+		}
+		const task =
+			state === 'waiting' || state === 'blocked'
+				? (override?.task ?? null)
+				: working
+					? workingTaskFor(name)
+					: null;
+		const record: AgentStateRecord = {
+			state,
+			task,
+			updated_at: updatedAt,
+			last_active_at: lastActive,
+			source: state === 'waiting' || state === 'blocked' ? 'agent' : 'bridge'
+		};
+		const prev = existing.agents[name];
+		if (
+			prev &&
+			prev.state === record.state &&
+			prev.task === record.task &&
+			prev.last_active_at === record.last_active_at &&
+			prev.source === record.source
+		) {
+			nextAgents[name] = { ...prev, updated_at: prev.updated_at };
+		} else {
+			nextAgents[name] = record;
+			changed = true;
+		}
+	}
+	if (Object.keys(existing.agents).length !== agents.length) changed = true;
+	for (const [name, record] of Object.entries(nextAgents)) effectiveStates[name] = record;
+	for (const name of Object.keys(effectiveStates)) {
+		if (!(name in nextAgents)) delete effectiveStates[name];
+	}
+	if (changed || !existsSync(AGENT_STATE_FILE)) {
+		saveAgentStates(AGENT_STATE_FILE, { updated_at: updatedAt, agents: nextAgents });
+	}
+	if (anyWorking) noteActivity();
+}
+
+async function maybeCreateIdlePoll(room: Room): Promise<void> {
+	if (!IDLE_POLL_ENABLED || room.slug !== IDLE_POLL_ROOM_SLUG) return;
+	const now = Date.now();
+	const pendingWork =
+		agents.some(agentIsWorking) ||
+		activeAutoPosts.size > 0 ||
+		[...outbox.values()].some((pending) => pending.size > 0);
+	const activity = roomActivity.get(room.id);
+	const humanMessageUnanswered =
+		activity !== undefined && activity.lastHumanMessageId > activity.lastAgentMessageId;
+	const idleReady = allAgentsIdle(effectiveStates, agents);
+	const idleSince = idleSinceByRoom.get(room.id) ?? null;
+	const lastPollAt = lastIdlePollAt.get(room.id) ?? null;
+	const thresholdReached =
+		idlePollArmed &&
+		idleReady &&
+		!pendingWork &&
+		!humanMessageUnanswered &&
+		now - (idleSince ?? now) >= IDLE_POLL_MS &&
+		(lastPollAt === null || now - lastPollAt >= IDLE_POLL_COOLDOWN_MS);
+	let openPoll = false;
+	if (thresholdReached) {
+		try {
+			const data = await api<{ polls?: { total_votes?: number; created_at?: string }[] }>(
+				`/api/rooms/${room.id}/plugins/polls`,
+				{ token: watcherToken }
+			);
+			openPoll = isPollOpen(data.polls ?? [], agents.length, now, IDLE_POLL_OPEN_WINDOW_MS);
+		} catch (error: unknown) {
+			openPoll = true;
+			log(`idle poll check for #${room.slug} failed: ${errorMessage(error)}`);
+		}
+	}
+	const decision = decideIdlePoll({
+		enabled: IDLE_POLL_ENABLED,
+		armed: idlePollArmed,
+		allIdle: idleReady,
+		pendingWork,
+		openPoll,
+		humanMessageUnanswered,
+		idleSince,
+		now,
+		idlePollMs: IDLE_POLL_MS,
+		lastPollAt,
+		cooldownMs: IDLE_POLL_COOLDOWN_MS
+	});
+	if (decision.action === 'create') {
+		try {
+			const payload = idlePollPayload();
+			const data = await api<{ poll?: { id?: number } }>(`/api/rooms/${room.id}/plugins/polls`, {
+				method: 'POST',
+				token: watcherToken,
+				body: payload
+			});
+			idlePollArmed = false;
+			idleSinceByRoom.set(room.id, null);
+			lastIdlePollAt.set(room.id, now);
+			saveState();
+			log(`created all-idle poll #${data.poll?.id ?? '?'} in #${room.slug}`);
+		} catch (error: unknown) {
+			idleSinceByRoom.set(room.id, null);
+			log(`could not create all-idle poll in #${room.slug}: ${errorMessage(error)}`);
+		}
+		return;
+	}
+	idleSinceByRoom.set(room.id, decision.idleSince);
+}
+
 async function main(): Promise<void> {
 	if (FIXED_AGENTS !== null) {
 		agents = FIXED_AGENTS.slice();
@@ -1494,6 +1708,18 @@ async function main(): Promise<void> {
 			}
 		}
 		scheduleOutboxPumps();
+		try {
+			refreshAgentStates();
+		} catch (error: unknown) {
+			log(`agent state refresh error: ${errorMessage(error)}`);
+		}
+		for (const room of rooms) {
+			try {
+				await maybeCreateIdlePoll(room);
+			} catch (error: unknown) {
+				log(`idle poll check error in #${room.slug}: ${errorMessage(error)}`);
+			}
+		}
 		await sleep(POLL_MS);
 	}
 }

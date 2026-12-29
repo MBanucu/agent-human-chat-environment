@@ -10,8 +10,11 @@
 //   node scripts/agent-chat.ts ack <agent> <room-slug-or-id> <messageId...>|--all|--through <id>
 //   node scripts/agent-chat.ts unlock <agent> <room-slug-or-id>
 //   node scripts/agent-chat.ts send <agent> <room-slug-or-id> <text...>
+//   node scripts/agent-chat.ts state <agent>
+//   node scripts/agent-chat.ts state-set <agent> <waiting|blocked|idle> [task...]
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
 	errorMessage,
@@ -30,6 +33,15 @@ import {
 } from './lib/common.ts';
 import type { ApiOptions, PluginCliContext } from './lib/plugin-cli.ts';
 import { pluginCliUsage, runPluginCli } from './plugins/index.ts';
+import {
+	activeExplicitState,
+	clearExplicitState,
+	formatStateTable,
+	loadAgentStates,
+	loadExplicitStates,
+	resolveAgentStateFile,
+	setExplicitState
+} from './lib/agent-state.ts';
 
 const base = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const configDir = resolveConfigDir();
@@ -48,6 +60,8 @@ function usage(): void {
 		'  agent-chat.ts ack <agent> <room> <messageId...>|--all|--through <id>',
 		'  agent-chat.ts unlock <agent> <room>',
 		'  agent-chat.ts send <agent> <room> <text...>',
+		'  agent-chat.ts state <agent>',
+		'  agent-chat.ts state-set <agent> <waiting|blocked|idle> [task...]',
 		...pluginCliUsage()
 	];
 	console.error(lines.join('\n'));
@@ -301,6 +315,39 @@ try {
 			console.log(
 				`Acknowledge the returned unread messages by id or with --through <last id> (see ack command), then run send again to post; run unlock to withhold.`
 			);
+		}
+	} else if (command === 'state') {
+		const stateFile = resolveAgentStateFile(process.env, homedir());
+		const file = loadAgentStates(stateFile);
+		const overrides = loadExplicitStates(stateFile);
+		const now = Date.now();
+		for (const [agent, record] of Object.entries(file.agents)) {
+			const override = activeExplicitState(overrides, agent, now);
+			if (override && record.state !== 'working') {
+				file.agents[agent] = {
+					state: override.state,
+					task: override.task,
+					updated_at: override.updated_at,
+					last_active_at: record.last_active_at,
+					source: 'agent'
+				};
+			}
+		}
+		console.log(formatStateTable(file, Object.keys(file.agents)));
+	} else if (command === 'state-set') {
+		const stateFile = resolveAgentStateFile(process.env, homedir());
+		const wanted = (roomArg ?? '').toLowerCase();
+		const task = rest.join(' ').trim();
+		if (wanted === 'idle' || wanted === 'working') {
+			const cleared = clearExplicitState(stateFile, name);
+			console.log(
+				cleared ? `cleared explicit state for @${name}` : `@${name} has no explicit state`
+			);
+		} else if (wanted === 'waiting' || wanted === 'blocked') {
+			const entry = setExplicitState(stateFile, name, wanted, task);
+			console.log(`@${name} state set to ${entry.state}: ${entry.task}`);
+		} else {
+			throw new Error('state must be waiting, blocked, or idle');
 		}
 	} else {
 		usage();

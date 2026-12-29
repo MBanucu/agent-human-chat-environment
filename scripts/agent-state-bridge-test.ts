@@ -1,0 +1,314 @@
+#!/usr/bin/env node
+// Deterministic bridge test for agent state and the all-idle automatic poll.
+// Runs chat-bridge.ts against a local HTTP stub, fake herdr and scratch state
+// files only. It never touches the live service, DB, herdr, or real tokens.
+import { spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sleep } from './lib/common.ts';
+import { loadAgentStates, setExplicitState } from './lib/agent-state.ts';
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+const bridgePath = join(scriptDir, 'chat-bridge.ts');
+const fakeHerdrPath = join(scriptDir, 'fake-herdr.ts');
+const agentName = 'freebuff-1';
+const agentToken = 'test-token-freebuff-1';
+
+let failed = false;
+function check(name: string, ok: boolean, detail = ''): void {
+	console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+	if (!ok) failed = true;
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs: number, label: string): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (predicate()) return true;
+		await sleep(50);
+	}
+	console.log(`TIMEOUT ${label}`);
+	return false;
+}
+
+type StubMessage = {
+	id: number;
+	room_id: string;
+	body: string;
+	created_at: string;
+	author: { id: string; username: string; display_name: string; kind: 'human' | 'agent' };
+};
+type PostedPoll = { question?: unknown; options?: unknown; at: number };
+
+const room = {
+	id: 'room-agent-state-test',
+	slug: 'general',
+	name: 'General',
+	cleared_at: null as string | null,
+	archived_at: null as string | null,
+	forked_message_count: 0
+};
+let messages: StubMessage[] = [];
+let postedPolls: PostedPoll[] = [];
+let nextMessageId = 1;
+
+function addHumanMessage(body: string): StubMessage {
+	const message: StubMessage = {
+		id: nextMessageId,
+		room_id: room.id,
+		body,
+		created_at: new Date().toISOString(),
+		author: { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
+	};
+	nextMessageId += 1;
+	messages.push(message);
+	return message;
+}
+
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
+	response.writeHead(status, { 'content-type': 'application/json' });
+	response.end(JSON.stringify(body));
+}
+
+function handleRequest(request: IncomingMessage, response: ServerResponse): void {
+	const auth = request.headers.authorization ?? '';
+	const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+	if (token !== agentToken) {
+		sendJson(response, 401, { error: 'unauthorized' });
+		return;
+	}
+	const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+	if (url.pathname === '/api/rooms') {
+		sendJson(response, 200, { rooms: [room] });
+		return;
+	}
+	if (url.pathname === `/api/rooms/${room.id}/messages`) {
+		const after = Number(url.searchParams.get('after') ?? '0');
+		sendJson(response, 200, { messages: messages.filter((message) => message.id > after) });
+		return;
+	}
+	if (url.pathname === `/api/rooms/${room.id}/plugins/polls`) {
+		if (request.method === 'POST') {
+			let body = '';
+			request.on('data', (chunk: Buffer) => {
+				body += String(chunk);
+			});
+			request.on('end', () => {
+				let parsed: { question?: unknown; options?: unknown } = {};
+				try {
+					parsed = JSON.parse(body) as { question?: unknown; options?: unknown };
+				} catch {
+					// Keep an empty payload for the assertion.
+				}
+				postedPolls.push({ ...parsed, at: Date.now() });
+				sendJson(response, 201, { poll: { id: postedPolls.length, question: parsed.question, options: parsed.options } });
+			});
+			return;
+		}
+		sendJson(response, 200, {
+			room_id: room.id,
+			polls: postedPolls.map((poll, index) => ({
+				id: index + 1,
+				room_id: room.id,
+				question: poll.question,
+				options: [],
+				total_votes: 0,
+				my_vote: null,
+				created_by: { id: 'a', username: agentName, display_name: agentName, kind: 'agent' },
+				created_at: new Date(poll.at).toISOString()
+			}))
+		});
+		return;
+	}
+	sendJson(response, 404, { error: 'not_found' });
+}
+
+const server = createServer(handleRequest);
+await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+const address = server.address();
+if (!address || typeof address === 'string') throw new Error('stub server did not bind');
+const base = `http://127.0.0.1:${address.port}`;
+
+const root = mkdtempSync(join(tmpdir(), 'bridge-agent-state-'));
+const children: ChildProcess[] = [];
+
+type Harness = {
+	stateFile: string;
+	herdrLog: string;
+	dir: string;
+};
+
+function setupHarness(label: string, idlePollMs: number): Harness {
+	const dir = join(root, label);
+	const configDir = join(dir, 'config');
+	const tokenDir = join(configDir, 'agents');
+	const workspaceRoot = join(dir, 'workspace');
+	const workspaceDir = join(workspaceRoot, agentName);
+	const projectsDir = join(dir, 'projects');
+	const herdrState = join(dir, 'fake-herdr-state.json');
+	const herdrLog = join(dir, 'fake-herdr.log');
+	const herdrControl = join(dir, 'fake-herdr-control.json');
+	const herdrBin = join(dir, 'herdr');
+	const stateFile = join(dir, 'bridge-state.json');
+	const agentStateFile = join(dir, 'agent-state.json');
+	mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
+	mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+	mkdirSync(projectsDir, { recursive: true, mode: 0o700 });
+	writeFileSync(join(tokenDir, `${agentName}.token`), `${agentToken}\n`, { mode: 0o600 });
+	writeFileSync(herdrBin, `#!/bin/sh\nexec "${process.execPath}" "${fakeHerdrPath}" "$@"\n`, { mode: 0o755 });
+	chmodSync(herdrBin, 0o755);
+	writeFileSync(
+		herdrState,
+		JSON.stringify({
+			nextTab: 2,
+			nextPane: 2,
+			tabs: { 'tab-1': { username: agentName, paneId: 'pane-1', cwd: workspaceDir } },
+			agents: [
+				{ name: agentName, tabId: 'tab-1', paneId: 'pane-1', cwd: workspaceDir, status: 'idle' }
+			]
+		}),
+		{ mode: 0o600 }
+	);
+	writeFileSync(herdrControl, '{}', { mode: 0o600 });
+
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_URL: base,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_CONFIG_DIR: configDir,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT: workspaceRoot,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_ARCHIVE_ROOT: join(dir, 'archive'),
+		AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR: join(scriptDir, '..', 'templates', 'agent-workspace'),
+		AGENT_HUMAN_CHAT_ENVIRONMENT_REPO_DIR: '/tmp/test-chat-repo',
+		CHAT_BRIDGE_STATE: stateFile,
+		CHAT_AGENT_STATE: agentStateFile,
+		CHAT_BRIDGE_POLL_MS: '100',
+		CHAT_BRIDGE_AUTO_POST: '0',
+		CHAT_BRIDGE_IDLE_POLL_MS: String(idlePollMs),
+		CHAT_BRIDGE_IDLE_POLL_COOLDOWN_MS: '600000',
+		CHAT_BRIDGE_IDLE_POLL_OPEN_WINDOW_MS: '3600000',
+		CHAT_BRIDGE_PROMPT_SUBMIT_TIMEOUT_MS: '2000',
+		CHAT_BRIDGE_CONFIRM_TIMEOUT_MS: '60000',
+		CHAT_BRIDGE_RETRY_BASE_MS: '100',
+		CHAT_BRIDGE_RETRY_MAX_MS: '400',
+		CHAT_BRIDGE_RECOVERY: '0',
+		FREEBUFF_PROJECTS_DIR: projectsDir,
+		HERDR_BIN: herdrBin,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_LOG: herdrLog,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_CONTROL: herdrControl,
+		AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_STATE: herdrState
+	};
+	delete env.CHAT_BRIDGE_AGENTS;
+
+	const child = spawn(process.execPath, [bridgePath], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+	let stdout = '';
+	let stderr = '';
+	child.stdout?.on('data', (chunk: Buffer) => {
+		stdout += String(chunk);
+	});
+	child.stderr?.on('data', (chunk: Buffer) => {
+		stderr += String(chunk);
+	});
+	children.push(child);
+	hooks.set(child, { stdout: () => stdout, stderr: () => stderr });
+	return { stateFile: agentStateFile, herdrLog, dir };
+}
+
+const hooks = new Map<ChildProcess, { stdout: () => string; stderr: () => string }>();
+
+async function startBridge(label: string): Promise<ChildProcess> {
+	const child = children[children.length - 1]!;
+	const started = await waitFor(
+		() => hooks.get(child)?.stdout().includes('bridge started') ?? false,
+		10000,
+		`${label} startup`
+	);
+	check(`${label}: bridge starts against the stub and fake herdr`, started, started ? '' : hooks.get(child)?.stderr() ?? '');
+	if (!started) throw new Error(`${label}: bridge did not start`);
+	return child;
+}
+
+async function stopBridge(child: ChildProcess): Promise<void> {
+	if (child.exitCode !== null) return;
+	child.kill('SIGTERM');
+	const exited = await waitFor(() => child.exitCode !== null || child.signalCode !== null, 3000, 'bridge stop');
+	if (!exited) child.kill('SIGKILL');
+	await sleep(100);
+}
+
+try {
+	// Scenario A: all agents idle -> one poll, state visible, explicit override shown.
+	const harnessA = setupHarness('a', 500);
+	postedPolls = [];
+	messages = [];
+	await startBridge('scenario A');
+	const polled = await waitFor(() => postedPolls.length === 1, 6000, 'idle poll creation');
+	check('an all-idle room creates the automatic poll', polled, JSON.stringify(postedPolls));
+	const payload = postedPolls[0];
+	check('the poll asks whether the pause is intended',
+		typeof payload?.question === 'string' && payload.question.includes('idle') && payload.question.includes('intended'),
+		String(payload?.question));
+	check('the poll offers pause, next task and blocked options',
+		Array.isArray(payload?.options) &&
+			payload.options.length === 3 &&
+			payload.options[0] === 'Pause is intended' &&
+			payload.options[1] === 'Start the next task' &&
+			payload.options[2]?.includes('blocked'),
+		JSON.stringify(payload?.options));
+	const stateShown = await waitFor(() => {
+		try {
+			return loadAgentStates(harnessA.stateFile).agents[agentName]?.state === 'idle';
+		} catch {
+			return false;
+		}
+	}, 2000, 'idle state file');
+	check('bridge writes the agent state as idle', stateShown);
+	await sleep(900);
+	check('the idle poll is not created a second time in the same idle episode', postedPolls.length === 1, `polls=${postedPolls.length}`);
+	setExplicitState(harnessA.stateFile, agentName, 'waiting', 'waiting for Michael');
+	const waitingShown = await waitFor(() => {
+		const record = loadAgentStates(harnessA.stateFile).agents[agentName];
+		return record?.state === 'waiting' && record.task === 'waiting for Michael';
+	}, 2000, 'waiting state');
+	check('bridge shows an explicit waiting state with its task', waitingShown);
+	await sleep(500);
+	check('no new poll is created while an agent is waiting', postedPolls.length === 1, `polls=${postedPolls.length}`);
+	await stopBridge(children[children.length - 1]!);
+
+	// Scenario B: work resets the idle timer, so no poll is created.
+	const harnessB = setupHarness('b', 1000);
+	postedPolls = [];
+	messages = [];
+	nextMessageId = 1;
+	await startBridge('scenario B');
+	await sleep(200);
+	addHumanMessage('Please check this task');
+	const workingShown = await waitFor(() => {
+		const record = loadAgentStates(harnessB.stateFile).agents[agentName];
+		return record?.state === 'working';
+	}, 3000, 'working state');
+	check('a routed message makes the agent state working', workingShown);
+	await sleep(1600);
+	check('no idle poll is created while the agent is working', postedPolls.length === 0, `polls=${postedPolls.length}`);
+	const promptDelivered = await waitFor(() => {
+		return existsSync(harnessB.herdrLog) && readFileSync(harnessB.herdrLog, 'utf8').includes('agent prompt');
+	}, 2000, 'prompt delivered');
+	check('the routed message produced a herdr prompt', promptDelivered);
+	await stopBridge(children[children.length - 1]!);
+
+	check('no bridge test stdout reported a fatal error',
+		children.every((child) => !(hooks.get(child)?.stderr() ?? '').includes('bridge fatal')));
+} finally {
+	for (const child of children) {
+		if (child.exitCode === null) child.kill('SIGKILL');
+	}
+	await new Promise<void>((resolve) => server.close(() => resolve()));
+	rmSync(root, { recursive: true, force: true });
+}
+
+if (failed) {
+	console.error('agent-state-bridge-test: FAILED');
+	process.exit(1);
+}
+console.log('agent-state-bridge-test: all checks passed');
