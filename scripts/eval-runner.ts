@@ -80,15 +80,23 @@ function validateTaskSet(ts: TaskSet): void {
 	if (ts.tasks.length < min) {
 		throw new Error(`task set has ${ts.tasks.length} tasks, minimum ${min}`);
 	}
+	const seen = new Set<string>();
 	for (const t of ts.tasks) {
 		if (typeof t.id !== 'string' || t.id.length === 0) {
 			throw new Error('task without id');
 		}
+		if (seen.has(t.id)) {
+			throw new Error(`duplicate task id ${t.id}`);
+		}
+		seen.add(t.id);
 		if (typeof t.title !== 'string' || t.title.length === 0) {
 			throw new Error(`task ${t.id} without title`);
 		}
 		if (typeof t.outcome !== 'string' || t.outcome.length === 0) {
 			throw new Error(`task ${t.id} without outcome`);
+		}
+		if (typeof t.startingCommit !== 'string' || t.startingCommit.length === 0) {
+			throw new Error(`task ${t.id} without startingCommit`);
 		}
 	}
 }
@@ -185,7 +193,17 @@ function readRunRecords(runsDir: string): Map<string, Record<string, RunRecord>>
 		} catch (e) {
 			fail(`bad run record ${f}: ${String(e)}`);
 		}
-		if (typeof parsed !== 'object' || parsed === null || typeof (parsed as RunRecord).metrics !== 'object') {
+		const parsedMetrics = (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed))
+			? (parsed as { metrics?: unknown }).metrics
+			: undefined;
+		if (
+			typeof parsed !== 'object' ||
+			parsed === null ||
+			Array.isArray(parsed) ||
+			typeof parsedMetrics !== 'object' ||
+			parsedMetrics === null ||
+			Array.isArray(parsedMetrics)
+		) {
 			fail(`run record ${f} has no metrics object`);
 		}
 		const rec = parsed as RunRecord;
