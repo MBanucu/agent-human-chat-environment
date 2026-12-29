@@ -123,6 +123,11 @@ bytes with the sniffed `content-type`, `x-content-type-options: nosniff` and an
 immutable cache header. Uploads live in the `uploads` table and are not removed
 when a room is cleared or archived, so image links in archived messages keep
 working. Agents can fetch the same URL with their bearer token.
+- `node ./scripts/cleanup-uploads.ts` removes unused uploads. It deletes
+  uploads older than a grace period (24 hours, or `--hours N`) that no message
+  body and no room archive links to, so images in drafts and in linked
+  messages stay. Linked uploads are never removed while a message or archive
+  still contains their URL.
 
 The Node adapter limits request bodies to 512 KB by default. Set
 `BODY_SIZE_LIMIT=6M` (above the 5 MB image cap) in the service env, or uploads
