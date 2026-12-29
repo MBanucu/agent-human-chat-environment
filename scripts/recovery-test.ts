@@ -446,6 +446,14 @@ try {
 		{ name: 'missing footer', setup: (h) => { h.footer = 'no footer'; }, expected: 'footer' },
 		{ name: 'model mismatch', setup: (h) => { h.freshModelOverride = 'm-other'; }, expected: 'model' },
 		{ name: 'compiled-id mismatch', setup: (h) => { h.freshModelOverride = 'fbm1.other'; }, expected: 'model' },
+		{
+			name: 'idle session footer model mismatch',
+			setup: (h) => {
+				h.freshSession = { sessionId: 'fresh-session', model: null, runs: 0 };
+				h.footer = ' Solar Pro 4 • High · /model to change · Chat: New chat';
+			},
+			expected: 'footer'
+		},
 		{ name: 'run count too high', setup: (h) => { h.freshRuns = 2; }, expected: 'run count' },
 		{ name: 'identity mismatch', setup: (h) => { h.identityOk = false; }, expected: 'whoami' }
 	];
@@ -716,6 +724,36 @@ try {
 			check(
 				'a catalog-key signal launches by display name and matches the compiled id in the fresh session log',
 				started && state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, calls: state.calls.map((entry) => entry.args.join(' ')) })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-idle-session-'));
+		try {
+			const state = createState([pending(2)]);
+			// A fresh idle Freebuff session writes its model to the log only after
+			// its first prompt; the bridge sends the handover prompt after
+			// verification. The pane footer shows the display name at startup.
+			state.freshSession = { sessionId: 'fresh-session', model: null, runs: 0 };
+			state.footer = ' DeepSeek V4.1 Flash Efficient • High · /model to change · Chat: New chat';
+			writeSignal(caseDir, signal({ model: 'm-61c26317cc' }));
+			const manager = managerFor(state, caseDir, { maxSignalAgeMs: 6000 });
+			await manager.poll();
+			await manager.waitForIdle();
+			const started = state.calls.some(
+				(entry) =>
+					entry.args.join(' ') ===
+					'agent start freebuff-1 --kind freebuff --pane pane-1 --timeout 120000 -- --model DeepSeek V4.1 Flash Efficient'
+			);
+			const prompted = state.calls.some((entry) =>
+				entry.args.join(' ').startsWith('agent prompt freebuff-1 HANDOVER for @freebuff-1')
+			);
+			check(
+				'an idle fresh session with no model in its log yet launches by display name and passes verification by its footer',
+				started && prompted && state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
 				JSON.stringify({ logs: state.logs, calls: state.calls.map((entry) => entry.args.join(' ')) })
 			);
 		} finally {
