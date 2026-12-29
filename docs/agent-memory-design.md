@@ -24,6 +24,21 @@ No implementation is included.
 | Procedures | `SKILL.md` | workspace `.agents/skills`, shared template via PR |
 | Tools | `scripts/*.ts` with manifest and test | repo, via PR |
 
+## Harness building blocks (already present)
+
+- Skills: `.agents/skills/<name>/SKILL.md` in the workspace, the repo or
+  `~/.agents/skills/`; Freebuff lists descriptions and loads the full file on
+  demand. The shared template folder `templates/agent-workspace/.agents/skills/`
+  is already the promotion target: a shared skill is a PR there.
+- Programmatic agents: `.agents/*.ts` with `handleSteps` are executable local
+  procedures. They run unsandboxed, so they follow the same PR review and
+  test rules as code.
+- MCP: `~/.agents/mcp.json` (auto-trusted, currently `supd`) can register one
+  memory/skill/tool server for all agents; a repo `.agents/mcp.json` is also
+  possible but asks for trust on first run.
+- Bridge: already reads `chat-messages.json` for auto-post, so episode
+  capture can reuse that reader with no new hook.
+
 ## Records
 
 **Memory entry** (Hindsight-lite bank plus metadata):
