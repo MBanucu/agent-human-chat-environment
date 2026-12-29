@@ -192,6 +192,14 @@ function migrate(db: DatabaseSync): void {
 			updated_at TEXT NOT NULL,
 			updated_by TEXT REFERENCES participants(id) ON DELETE SET NULL
 		);
+		CREATE TABLE IF NOT EXISTS push_subscriptions (
+			endpoint TEXT PRIMARY KEY,
+			participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+			p256dh TEXT NOT NULL,
+			auth TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
 	`);
 	const roomColumns = db.prepare('PRAGMA table_info(rooms)').all() as unknown as {
 		name: string;

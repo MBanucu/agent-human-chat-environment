@@ -160,6 +160,7 @@
 		}
 		notifyAllIdle = stored && notifyPermission === 'granted';
 		if (stored) void prepareNotifyWorker();
+		if (notifyAllIdle) void syncWebPushSubscription();
 		await refreshSession();
 		loading = false;
 	});
@@ -226,7 +227,10 @@
 		} catch {
 			// Preference stays in memory if storage is blocked.
 		}
-		if (notifyAllIdle) void prepareNotifyWorker();
+		if (notifyAllIdle) {
+			void prepareNotifyWorker();
+			void syncWebPushSubscription();
+		}
 	}
 
 	function disableIdleNotifications(): void {
@@ -235,6 +239,65 @@
 			localStorage.setItem(NOTIFY_ALL_IDLE_KEY, '0');
 		} catch {
 			// Preference stays in memory if storage is blocked.
+		}
+		void removeWebPushSubscription();
+	}
+
+	function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
+		const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
+		const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
+		const raw = atob(base64);
+		const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+		for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
+		return bytes;
+	}
+
+	// Web Push delivers the all-idle alert while Chrome is fully closed. It is
+	// best-effort: the in-page notification above still works without it.
+	async function syncWebPushSubscription(): Promise<void> {
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+		try {
+			const keyResponse = await fetch('/api/push/public-key');
+			if (!keyResponse.ok) return;
+			const keyData = (await keyResponse.json()) as { enabled?: boolean; public_key?: string };
+			if (!keyData.enabled || !keyData.public_key) return;
+			const registration = await prepareNotifyWorker();
+			if (!registration || !('pushManager' in registration)) return;
+			const existing = await registration.pushManager.getSubscription();
+			const subscription =
+				existing ??
+				(await registration.pushManager.subscribe({
+					userVisibleOnly: true,
+					applicationServerKey: urlBase64ToUint8Array(keyData.public_key)
+				}));
+			const json = subscription.toJSON();
+			if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return;
+			await fetch('/api/push/subscriptions', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ endpoint: json.endpoint, keys: json.keys })
+			});
+		} catch {
+			// Web Push stays off for this browser; page notifications still work.
+		}
+	}
+
+	async function removeWebPushSubscription(): Promise<void> {
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+		try {
+			const registration = await navigator.serviceWorker.getRegistration();
+			if (!registration || !('pushManager' in registration)) return;
+			const subscription = await registration.pushManager.getSubscription();
+			if (!subscription) return;
+			const endpoint = subscription.endpoint;
+			await subscription.unsubscribe();
+			await fetch('/api/push/subscriptions', {
+				method: 'DELETE',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ endpoint })
+			});
+		} catch {
+			// The server drops a dead subscription on the next push anyway.
 		}
 	}
 
@@ -251,8 +314,48 @@
 		void showIdleNotification(next.length);
 	}
 
+	let idleChimeContext: AudioContext | null = null;
+
+	// Two short tones with the in-page alert. Browsers only allow audio after a
+	// user gesture, so the bell click covers this; if the context stays
+	// suspended the notification still shows. This cannot play while Chrome is
+	// fully closed; the desktop notification sound covers that case.
+	function playIdleChime(): void {
+		if (typeof AudioContext === 'undefined') return;
+		try {
+			idleChimeContext ??= new AudioContext();
+			const context = idleChimeContext;
+			void context
+				.resume()
+				.then(() => {
+					const start = context.currentTime;
+					for (const [offset, frequency] of [
+						[0, 880],
+						[0.18, 1174.66]
+					] as const) {
+						const oscillator = context.createOscillator();
+						const gain = context.createGain();
+						oscillator.type = 'sine';
+						oscillator.frequency.value = frequency;
+						gain.gain.setValueAtTime(0.0001, start + offset);
+						gain.gain.exponentialRampToValueAtTime(0.2, start + offset + 0.02);
+						gain.gain.exponentialRampToValueAtTime(0.0001, start + offset + 0.15);
+						oscillator.connect(gain).connect(context.destination);
+						oscillator.start(start + offset);
+						oscillator.stop(start + offset + 0.16);
+					}
+				})
+				.catch(() => {
+					// Audio blocked: the notification itself still shows.
+				});
+		} catch {
+			// Audio unavailable: the notification itself still shows.
+		}
+	}
+
 	async function showIdleNotification(count: number): Promise<void> {
 		if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+		playIdleChime();
 		const title = 'All agents are idle';
 		const body = `All ${count} agents are idle.`;
 		try {
