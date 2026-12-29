@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+	appendFileSync,
 	chmodSync,
 	cpSync,
 	existsSync,
@@ -100,6 +101,8 @@ const HERDR_BIN = process.env.HERDR_BIN ?? join(homedir(), 'bin', 'herdr');
 const STATE_FILE =
 	process.env.CHAT_BRIDGE_STATE ??
 	join(homedir(), '.local', 'share', 'agent-human-chat-environment', 'bridge-state.json');
+const EPISODE_LOG =
+	process.env.CHAT_BRIDGE_EPISODE_LOG?.trim() || join(dirname(STATE_FILE), 'episodes.jsonl');
 const POLL_MS = Number(process.env.CHAT_BRIDGE_POLL_MS ?? 1500);
 const PROMPT_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_PROMPT_TIMEOUT_MS ?? 600000);
 const PROMPT_SUBMIT_TIMEOUT_MS = Number(
@@ -651,6 +654,37 @@ async function agentAlreadyReplied(
 	);
 }
 
+type EpisodeRecord = {
+	agent: string;
+	roomId: string;
+	roomSlug: string;
+	promptMessageId: number;
+	replyMessageId: number | null;
+	transcriptMessageId: string | null;
+	sessionDir: string | null;
+	// 'unknown' until an objective score exists; 'failure' for a turn error.
+	result: 'unknown' | 'failure';
+	memoryIdsUsed: string[];
+};
+
+// Shadow-mode learning capture: append one episode line per auto-posted final
+// answer. Nothing is injected into prompts, and a write failure never affects
+// posting.
+function recordEpisode(episode: EpisodeRecord): void {
+	try {
+		mkdirSync(dirname(EPISODE_LOG), { recursive: true, mode: 0o700 });
+		appendFileSync(
+			EPISODE_LOG,
+			JSON.stringify({ ts: new Date().toISOString(), shadow: true, ...episode }) + '\n',
+			{ mode: 0o600 }
+		);
+	} catch (error: unknown) {
+		log(
+			`episode capture error for ${episode.agent} in #${episode.roomSlug}: ${errorMessage(error)}`
+		);
+	}
+}
+
 async function postAgentMessage(
 	name: string,
 	roomId: string,
@@ -994,12 +1028,36 @@ async function autoPostAnswer(
 				return false;
 			}
 			baseline.aiMessageIds.add(result.messageId);
-			await postAgentMessage(name, roomId, roomSlug, result.text);
+			const replyMessageId = await postAgentMessage(name, roomId, roomSlug, result.text);
+			if (replyMessageId !== null) {
+				recordEpisode({
+					agent: name,
+					roomId,
+					roomSlug,
+					promptMessageId: afterMessageId,
+					replyMessageId,
+					transcriptMessageId: result.messageId,
+					sessionDir: baseline.sessionDir,
+					result: 'unknown',
+					memoryIdsUsed: []
+				});
+			}
 			return true;
 		}
 		if (result.status === 'error') {
 			baseline.aiMessageIds.add(result.messageId);
 			await flushPendingIntermediates('turn-error');
+			recordEpisode({
+				agent: name,
+				roomId,
+				roomSlug,
+				promptMessageId: afterMessageId,
+				replyMessageId: null,
+				transcriptMessageId: result.messageId,
+				sessionDir: baseline.sessionDir,
+				result: 'failure',
+				memoryIdsUsed: []
+			});
 			log(
 				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} ended with an error`
 			);
