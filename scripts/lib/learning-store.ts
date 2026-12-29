@@ -60,6 +60,24 @@ export type RememberInput = {
 	status?: 'candidate' | 'active';
 };
 
+export const SHARED_BANK_ID = 'shared:team';
+export const SHARED_BANK_AGENT = 'team';
+export const SHARED_DECISIONS = ['approve', 'reject', 'retire'] as const;
+export type SharedDecision = (typeof SHARED_DECISIONS)[number];
+
+export type SharedProposalInput = {
+	text: string;
+	kind: MemoryKind;
+	source: string;
+	confidence?: number;
+	idempotencyKey?: string;
+	supersedes?: string;
+};
+
+export type LearningStoreOptions = {
+	sharedOwner?: string;
+};
+
 export type MemoryPatch = {
 	text?: string;
 	kind?: MemoryKind;
@@ -98,6 +116,7 @@ export type AllStatus = {
 
 export class StoreValidationError extends Error {}
 export class StoreNotFoundError extends Error {}
+export class StorePermissionError extends Error {}
 
 const AGENT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ENTRY_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
@@ -360,9 +379,13 @@ function buildFtsQuery(query: string): string {
 export class LearningStore {
 	private readonly db: DatabaseSync;
 	readonly dbPath: string;
+	readonly sharedOwner: string;
 
-	constructor(dbPath = resolveLearningDbPath()) {
+	constructor(dbPath = resolveLearningDbPath(), options: LearningStoreOptions = {}) {
 		this.dbPath = dbPath;
+		this.sharedOwner = validateAgent(
+			options.sharedOwner ?? process.env.LEARNING_SHARED_OWNER ?? 'michael'
+		);
 		if (dbPath !== ':memory:') {
 			mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
 		}
@@ -385,7 +408,7 @@ export class LearningStore {
 			CREATE TABLE IF NOT EXISTS memory_banks (
 				id TEXT PRIMARY KEY,
 				agent_id TEXT NOT NULL UNIQUE,
-				scope TEXT NOT NULL CHECK (scope IN ('private')),
+				scope TEXT NOT NULL CHECK (scope IN ('private', 'shared')),
 				created_at TEXT NOT NULL
 			);
 			CREATE TABLE IF NOT EXISTS memory_entries (
@@ -433,6 +456,43 @@ export class LearningStore {
 				source
 			);
 		`);
+		this.migrateSharedBankScope();
+	}
+
+	private migrateSharedBankScope(): void {
+		const table = this.db
+			.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_banks'")
+			.get() as { sql?: unknown } | undefined;
+		const sql = typeof table?.sql === 'string' ? table.sql : '';
+		if (sql.includes("'shared'")) return;
+		this.db.exec('PRAGMA foreign_keys = OFF');
+		try {
+			this.db.exec('BEGIN IMMEDIATE');
+			try {
+				this.db.exec(`
+					CREATE TABLE memory_banks_shared_migration (
+						id TEXT PRIMARY KEY,
+						agent_id TEXT NOT NULL UNIQUE,
+						scope TEXT NOT NULL CHECK (scope IN ('private', 'shared')),
+						created_at TEXT NOT NULL
+					);
+					INSERT INTO memory_banks_shared_migration (id, agent_id, scope, created_at)
+						SELECT id, agent_id, scope, created_at FROM memory_banks;
+					DROP TABLE memory_banks;
+					ALTER TABLE memory_banks_shared_migration RENAME TO memory_banks;
+				`);
+				this.db.exec('COMMIT');
+			} catch (error) {
+				try {
+					this.db.exec('ROLLBACK');
+				} catch {
+					// transaction already rolled back
+				}
+				throw error;
+			}
+		} finally {
+			this.db.exec('PRAGMA foreign_keys = ON');
+		}
 	}
 
 	close(): void {
@@ -461,6 +521,41 @@ export class LearningStore {
 			.prepare('INSERT OR IGNORE INTO memory_banks (id, agent_id, scope, created_at) VALUES (?, ?, ?, ?)')
 			.run(bankId, agent, 'private', at);
 		return bankId;
+	}
+
+	private ensureSharedBank(at: string): string {
+		this.db
+			.prepare('INSERT OR IGNORE INTO memory_banks (id, agent_id, scope, created_at) VALUES (?, ?, ?, ?)')
+			.run(SHARED_BANK_ID, SHARED_BANK_AGENT, 'shared', at);
+		return SHARED_BANK_ID;
+	}
+
+	private insertEntryRecord(entry: MemoryEntry): void {
+		this.db
+			.prepare(
+				`INSERT INTO memory_entries
+				 (id, bank_id, kind, text, source, idempotency_key, confidence, status, valid_from, valid_until,
+				  supersedes, superseded_by, uses, wins, losses, last_used_at, created_by, created_at, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, 0, 0, 0, NULL, ?, ?, ?)`
+			)
+			.run(
+				entry.id,
+				entry.bankId,
+				entry.kind,
+				entry.text,
+				entry.source,
+				entry.idempotencyKey,
+				entry.confidence,
+				entry.status,
+				entry.validFrom,
+				entry.supersedes,
+				entry.createdBy,
+				entry.createdAt,
+				entry.updatedAt
+			);
+		this.db
+			.prepare('INSERT INTO memory_fts (id, bank_id, text, source) VALUES (?, ?, ?, ?)')
+			.run(entry.id, entry.bankId, entry.text, entry.source);
 	}
 
 	private getRow(bankId: string, id: string): MemoryEntry | null {
@@ -555,37 +650,21 @@ export class LearningStore {
 				createdAt: at,
 				updatedAt: at
 			};
-			this.db
-				.prepare(
-					`INSERT INTO memory_entries
-					 (id, bank_id, kind, text, source, idempotency_key, confidence, status, valid_from, valid_until,
-					  supersedes, superseded_by, uses, wins, losses, last_used_at, created_by, created_at, updated_at)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, 0, 0, NULL, ?, ?, ?)`
-				)
-				.run(
-					entry.id,
-					entry.bankId,
-					entry.kind,
-					entry.text,
-					entry.source,
-					entry.idempotencyKey,
-					entry.confidence,
-					entry.status,
-					entry.validFrom,
-					entry.createdBy,
-					entry.createdAt,
-					entry.updatedAt
-				);
-			this.db
-				.prepare('INSERT INTO memory_fts (id, bank_id, text, source) VALUES (?, ?, ?, ?)')
-				.run(entry.id, entry.bankId, entry.text, entry.source);
+			this.insertEntryRecord(entry);
 			this.writeAudit(entry, 'remember', bankAgent, at, null);
 			return entry;
 		});
 	}
 
 	recall(agent: string, query: string, options: { limit?: number; kind?: MemoryKind } = {}): MemoryEntry[] {
-		const bankId = privateBankId(agent);
+		return this.recallInBank(privateBankId(agent), query, options);
+	}
+
+	private recallInBank(
+		bankId: string,
+		query: string,
+		options: { limit?: number; kind?: MemoryKind } = {}
+	): MemoryEntry[] {
 		const limit = validateLimit(options.limit ?? DEFAULT_LIMIT);
 		const kind = options.kind === undefined ? null : validateKind(options.kind);
 		const ftsQuery = buildFtsQuery(query);
@@ -624,7 +703,10 @@ export class LearningStore {
 	}
 
 	list(agent: string, options: ListOptions = {}): MemoryEntry[] {
-		const bankId = privateBankId(agent);
+		return this.listInBank(privateBankId(agent), options);
+	}
+
+	private listInBank(bankId: string, options: ListOptions = {}): MemoryEntry[] {
 		const limit = validateLimit(options.limit ?? 50, 200);
 		const bindings: Array<string | number> = [bankId];
 		let statusFilter = '';
@@ -647,6 +729,173 @@ export class LearningStore {
 			)
 			.all(...bindings);
 		return rows.map(rowToEntry);
+	}
+
+	proposeShared(agent: string, input: SharedProposalInput): MemoryEntry {
+		const proposer = validateAgent(agent);
+		const kind = validateKind(input.kind);
+		const text = validateText(input.text);
+		const source = validateSource(input.source);
+		const confidence = validateConfidence(input.confidence ?? 0.6);
+		const idempotencyKey =
+			input.idempotencyKey === undefined ? null : validateIdempotencyKey(input.idempotencyKey);
+		const supersedes = input.supersedes === undefined ? null : validateEntryId(input.supersedes);
+		const at = new Date().toISOString();
+		const entryId = `mem_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+		return this.transaction(() => {
+			this.ensureSharedBank(at);
+			if (idempotencyKey) {
+				const existingRow = this.db
+					.prepare('SELECT * FROM memory_entries WHERE bank_id = ? AND idempotency_key = ?')
+					.get(SHARED_BANK_ID, idempotencyKey);
+				if (existingRow) {
+					const existing = rowToEntry(existingRow);
+					if (
+						existing.kind !== kind ||
+						existing.text !== text ||
+						existing.source !== source ||
+						existing.supersedes !== supersedes
+					) {
+						throw new StoreValidationError('idempotency key was already used for a different shared proposal');
+					}
+					return existing;
+				}
+			}
+			if (supersedes) {
+				const target = this.getRow(SHARED_BANK_ID, supersedes);
+				if (!target) throw new StoreNotFoundError(`shared memory not found: ${supersedes}`);
+				if (target.status !== 'active') {
+					throw new StoreValidationError('superseded shared memory must be active');
+				}
+			}
+			const entry: MemoryEntry = {
+				id: entryId,
+				bankId: SHARED_BANK_ID,
+				kind,
+				text,
+				source,
+				idempotencyKey,
+				confidence,
+				status: 'candidate',
+				validFrom: at,
+				validUntil: null,
+				supersedes,
+				supersededBy: null,
+				uses: 0,
+				wins: 0,
+				losses: 0,
+				lastUsedAt: null,
+				createdBy: proposer,
+				createdAt: at,
+				updatedAt: at
+			};
+			this.insertEntryRecord(entry);
+			this.writeAudit(entry, 'remember', proposer, at, null);
+			return entry;
+		});
+	}
+
+	recallShared(
+		query: string,
+		options: { limit?: number; kind?: MemoryKind } = {}
+	): MemoryEntry[] {
+		return this.recallInBank(SHARED_BANK_ID, query, options);
+	}
+
+	listShared(options: ListOptions = {}): MemoryEntry[] {
+		return this.listInBank(SHARED_BANK_ID, options);
+	}
+
+	getShared(id: string): MemoryEntry | null {
+		return this.getRow(SHARED_BANK_ID, validateEntryId(id));
+	}
+
+	decideShared(actor: string, id: string, decision: SharedDecision): MemoryEntry {
+		const owner = validateAgent(actor);
+		if (owner !== this.sharedOwner) {
+			throw new StorePermissionError(
+				`only shared owner ${this.sharedOwner} can ${decision} shared memories`
+			);
+		}
+		if (!(SHARED_DECISIONS as readonly string[]).includes(decision)) {
+			throw new StoreValidationError(`decision must be one of: ${SHARED_DECISIONS.join(', ')}`);
+		}
+		const entryId = validateEntryId(id);
+		const targetStatus: MemoryStatus =
+			decision === 'approve' ? 'active' : decision === 'reject' ? 'rejected' : 'retired';
+		return this.transaction(() => {
+			const before = this.getRow(SHARED_BANK_ID, entryId);
+			if (!before) throw new StoreNotFoundError(`shared memory not found: ${entryId}`);
+			if (before.status === targetStatus) return before;
+			if (decision === 'approve' && before.status !== 'candidate') {
+				throw new StoreValidationError(`cannot approve shared memory with status ${before.status}`);
+			}
+			if (decision === 'reject' && before.status !== 'candidate') {
+				throw new StoreValidationError(`cannot reject shared memory with status ${before.status}`);
+			}
+			if (
+				decision === 'retire' &&
+				before.status !== 'active' &&
+				before.status !== 'candidate'
+			) {
+				throw new StoreValidationError(`cannot retire shared memory with status ${before.status}`);
+			}
+			const at = new Date().toISOString();
+			if (decision === 'approve' && before.supersedes) {
+				const replaced = this.getRow(SHARED_BANK_ID, before.supersedes);
+				if (!replaced || replaced.status !== 'active') {
+					throw new StoreValidationError('superseded shared memory is no longer active');
+				}
+				const superseded: MemoryEntry = {
+					...replaced,
+					status: 'superseded',
+					supersededBy: before.id,
+					validUntil: replaced.validUntil ?? at,
+					updatedAt: at
+				};
+				this.db
+					.prepare(
+						`UPDATE memory_entries
+						 SET status = ?, superseded_by = ?, valid_until = ?, updated_at = ?
+						 WHERE id = ? AND bank_id = ?`
+					)
+					.run(
+						superseded.status,
+						superseded.supersededBy,
+						superseded.validUntil,
+						superseded.updatedAt,
+						superseded.id,
+						SHARED_BANK_ID
+					);
+				this.writeAudit(superseded, 'update', owner, at, replaced);
+			}
+			const updated: MemoryEntry = {
+				...before,
+				status: targetStatus,
+				validUntil: targetStatus === 'active' ? null : (before.validUntil ?? at),
+				updatedAt: at
+			};
+			this.db
+				.prepare(
+					`UPDATE memory_entries
+					 SET status = ?, valid_until = ?, updated_at = ?
+					 WHERE id = ? AND bank_id = ?`
+				)
+				.run(updated.status, updated.validUntil, updated.updatedAt, updated.id, SHARED_BANK_ID);
+			this.writeAudit(updated, 'update', owner, at, before);
+			return updated;
+		});
+	}
+
+	traceShared(id: string): MemoryAuditRow[] {
+		const entryId = validateEntryId(id);
+		const existing = this.getRow(SHARED_BANK_ID, entryId);
+		if (!existing) throw new StoreNotFoundError(`shared memory not found: ${entryId}`);
+		const rows = this.db
+			.prepare('SELECT * FROM memory_audit WHERE entry_id = ? AND bank_id = ? ORDER BY id ASC')
+			.all(entryId, SHARED_BANK_ID);
+		return rows.map(rowToAudit);
 	}
 
 	update(agent: string, id: string, patch: MemoryPatch): MemoryEntry {
