@@ -361,17 +361,22 @@ export function runOutcomeUpdater(options: RunOutcomeUpdaterOptions = {}): Outco
 			previous !== undefined &&
 			previous.result === computed.result &&
 			previous.hadCorrection === computed.hadCorrection;
-		if (identical && alreadyApplied.has(episode.id)) {
+		const memoryIds = episode.memoryIdsUsed ?? [];
+		const previouslyApplied = new Set(
+			previous?.memoryIdsApplied ??
+			(previous?.applied ? previous.memoryIds : [])
+		);
+		// Dedupe: skip when the outcome is unchanged and there is nothing left
+		// to apply (no memory ids, all already applied, or scoring disabled).
+		const canApply = applyScores && Boolean(options.store);
+		const hasPendingMemoryIds =
+			canApply &&
+			memoryIds.length > 0 &&
+			memoryIds.some((id) => !previouslyApplied.has(id));
+		if (identical && !hasPendingMemoryIds) {
 			skipped += 1;
 			continue;
 		}
-
-		const memoryIds = episode.memoryIdsUsed ?? [];
-		const previousRecord = latest.get(episode.id);
-		const previouslyApplied = new Set(
-			previousRecord?.memoryIdsApplied ??
-			(previousRecord?.applied ? previousRecord.memoryIds : [])
-		);
 		let applied = false;
 		const appliedMemoryIds: string[] = [];
 		let signalApplied = false;
@@ -399,7 +404,7 @@ export function runOutcomeUpdater(options: RunOutcomeUpdaterOptions = {}): Outco
 			}
 		} else if (alreadyApplied.has(episode.id)) {
 			applied = true;
-			appliedMemoryIds.push(...(previousRecord?.memoryIdsApplied ?? memoryIds));
+			appliedMemoryIds.push(...(previous?.memoryIdsApplied ?? memoryIds));
 		}
 
 		const record: EpisodeOutcomeRecord = {
