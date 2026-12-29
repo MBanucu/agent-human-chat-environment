@@ -87,6 +87,11 @@ import {
 	type AgentStateRecord
 } from './lib/agent-state.ts';
 import { episodeIdFor } from './lib/tool-broker.ts';
+import {
+	buildContextForPrompt,
+	contextRecallBudgetTokens,
+	contextRecallModeFor
+} from './lib/context-orchestrator.ts';
 
 const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
@@ -104,6 +109,9 @@ const STATE_FILE =
 	join(homedir(), '.local', 'share', 'agent-human-chat-environment', 'bridge-state.json');
 const EPISODE_LOG =
 	process.env.CHAT_BRIDGE_EPISODE_LOG?.trim() || join(dirname(STATE_FILE), 'episodes.jsonl');
+const CONTEXT_MANIFEST_LOG =
+	process.env.CHAT_BRIDGE_CONTEXT_MANIFEST_LOG?.trim() ||
+	join(dirname(STATE_FILE), 'context-manifests.jsonl');
 const POLL_MS = Number(process.env.CHAT_BRIDGE_POLL_MS ?? 1500);
 const PROMPT_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_PROMPT_TIMEOUT_MS ?? 600000);
 const PROMPT_SUBMIT_TIMEOUT_MS = Number(
@@ -1157,10 +1165,49 @@ function freshSessionReminderFor(name: string): string | null {
 	return reminder;
 }
 
-function buildPromptForMessage(name: string, message: Message): string {
+function builtContextBlockFor(name: string, message: Message): string {
+	const mode = contextRecallModeFor(name);
+	if (mode === 'off') return '';
+	const result = buildContextForPrompt({
+		mode,
+		agent: name,
+		roomId: message.room_id,
+		messageId: message.id,
+		query: message.body,
+		budgetTokens: contextRecallBudgetTokens(),
+		manifestLog: CONTEXT_MANIFEST_LOG
+	});
+	const manifest = result.manifest;
+	if (result.manifestError) {
+		log(
+			`context manifest error for ${name} with message id ${message.id}: ${result.manifestError}`
+		);
+	}
+	if (manifest?.recallError) {
+		log(
+			`context recall unavailable for ${name} with message id ${message.id}: ${manifest.recallError}`
+		);
+	}
+	if (manifest && !result.manifestError) {
+		const ids = manifest.memoryIds.join(', ') || 'none';
+		if (mode === 'shadow') {
+			log(
+				`shadow recall for ${name} with message id ${message.id}: would expose ${manifest.memoryIds.length} memories (${ids}), ${manifest.tokenCount} tokens`
+			);
+		} else if (result.block) {
+			log(
+				`injected recall context for ${name} with message id ${message.id}: ${manifest.memoryIds.length} memories (${ids}), ${manifest.tokenCount} tokens`
+			);
+		}
+	}
+	return result.block;
+}
+
+function buildPromptForMessage(name: string, message: Message, contextBlock = ''): string {
 	const identity = `You are @${name} in this chat room. Act and reply as @${name}.`;
 	const reminder = freshSessionReminderFor(name);
 	const parts = [identity, formatAgentPrompt([message])];
+	if (contextBlock) parts.push(contextBlock);
 	if (reminder) parts.push(reminder);
 	parts.push(BRIDGE_PROMPT_FOOTER);
 	return parts.join('\n\n');
@@ -1331,7 +1378,11 @@ async function pumpAgent(name: string): Promise<void> {
 			continue;
 		}
 		if (now < entry.nextAttemptAt) continue;
-		const prompt = buildPromptForMessage(name, entry.message);
+		const prompt = buildPromptForMessage(
+			name,
+			entry.message,
+			builtContextBlockFor(name, entry.message)
+		);
 		if (AUTO_POST_ENABLED) autoPostBaselineFor(name);
 		entry.probe = await captureDeliveryProbe(name, promptHeaderFor(entry.message));
 		log(`prompting ${name} in #${entry.roomSlug} with message id ${entry.messageId}`);

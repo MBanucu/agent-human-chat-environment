@@ -9,5 +9,12 @@ PATH="$PREFIX/bin:$HOME/bin:$PATH"
 export HOME PREFIX PATH
 
 APP_DIR="$HOME/projects/agent-human-chat-environment"
+ENV_FILE="$HOME/.config/agent-human-chat-environment/bridge.env"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  . "$ENV_FILE"
+  set +a
+fi
+
 cd "$APP_DIR"
 exec "$PREFIX/bin/node" scripts/chat-bridge.ts
