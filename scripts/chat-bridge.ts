@@ -86,6 +86,7 @@ import {
 	type AgentActivityState,
 	type AgentStateRecord
 } from './lib/agent-state.ts';
+import { episodeIdFor } from './lib/tool-broker.ts';
 
 const BASE = process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084';
 const CONFIG_DIR = resolveConfigDir();
@@ -655,6 +656,7 @@ async function agentAlreadyReplied(
 }
 
 type EpisodeRecord = {
+	id: string;
 	agent: string;
 	roomId: string;
 	roomSlug: string;
@@ -1031,6 +1033,7 @@ async function autoPostAnswer(
 			const replyMessageId = await postAgentMessage(name, roomId, roomSlug, result.text);
 			if (replyMessageId !== null) {
 				recordEpisode({
+					id: episodeIdFor(name, afterMessageId),
 					agent: name,
 					roomId,
 					roomSlug,
@@ -1047,7 +1050,8 @@ async function autoPostAnswer(
 		if (result.status === 'error') {
 			baseline.aiMessageIds.add(result.messageId);
 			await flushPendingIntermediates('turn-error');
-			recordEpisode({
+						recordEpisode({
+				id: episodeIdFor(name, afterMessageId),
 				agent: name,
 				roomId,
 				roomSlug,
