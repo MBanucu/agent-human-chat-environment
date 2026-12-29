@@ -797,7 +797,8 @@ the Browser MCP popup.
 - Lint and type checks: `npm run lint` (ESLint flat config for TS and Svelte) and
   `npm run check` (svelte-check).
 - Lock queue test: `npm run test:queue` (requires the seeded agent and a
-  provisioned `freebuff-1` token).
+  second provisioned agent token in the config `agents` directory; creates an
+  isolated test room and checks FIFO queueing, handover and lock expiry).
 - Board test: `npm run test:board` (creates an isolated test room and checks
   card CRUD, validation, SSE plugin invalidation, clear persistence, archive
   read-only behavior and unarchive).

@@ -66,9 +66,9 @@ const agentHeaders: Record<string, string> = { authorization: `Bearer ${agentTok
 
 const plugins = await call<PluginListResponse>({}, 'GET', '/api/plugins');
 check(
-	'plugin manifest lists board, polls, agents and herdr in order',
+	'plugin manifest lists board, polls, agent-state, agents and herdr in order',
 	plugins.status === 200 &&
-		plugins.data.plugins?.map((plugin) => plugin.id).join(',') === 'board,polls,agents,herdr' &&
+		plugins.data.plugins?.map((plugin) => plugin.id).join(',') === 'board,polls,agent-state,agents,herdr' &&
 		plugins.data.plugins.every(
 			(plugin) =>
 				Boolean(plugin.name) && Boolean(plugin.description) && Number.isFinite(plugin.order)

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Automated FIFO lock-queue and expiry test for agent-human-chat-environment.
-// Requires a running service with the seeded agent plus a provisioned freebuff-1 token.
-import { readFileSync } from 'node:fs';
+// Requires a running service with the seeded agent plus a second provisioned agent token.
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	parseEnvFile,
@@ -11,7 +11,6 @@ import {
 	type LockReleaseResponse,
 	type Message,
 	type Room,
-	type RoomListResponse,
 	type RoomLock
 } from './lib/common.ts';
 
@@ -30,13 +29,17 @@ if (!seededToken || !humanUsername || !humanPassword) {
 }
 
 const agentA = seededName;
-const agentB = 'freebuff-1';
-const tokens = new Map<string, string>([[agentA, seededToken]]);
-try {
-	tokens.set(agentB, readFileSync(join(tokenDir, `${agentB}.token`), 'utf8').trim());
-} catch {
-	throw new Error(`missing token file for ${agentB} in ${tokenDir}`);
+const agentB = readdirSync(tokenDir)
+	.filter((entry) => entry.endsWith('.token'))
+	.map((entry) => entry.slice(0, -'.token'.length))
+	.find((name) => name !== agentA);
+if (!agentB) {
+	throw new Error(`need a second provisioned agent token in ${tokenDir}`);
 }
+const tokens = new Map<string, string>([
+	[agentA, seededToken],
+	[agentB, readFileSync(join(tokenDir, `${agentB}.token`), 'utf8').trim()]
+]);
 
 let failed = false;
 
@@ -109,9 +112,14 @@ if (!loginRes.ok || !loginCookie.startsWith('chatroom_session=')) {
 }
 const humanHeaders: Record<string, string> = { cookie: loginCookie };
 
-const rooms = (await call<RoomListResponse>(agentA, 'GET', '/api/rooms')).data.rooms ?? [];
-const room: Room | undefined = rooms.find((entry) => entry.slug === 'general');
-check('general room found', Boolean(room));
+const roomRes = await humanPost('/api/rooms', { name: `Lock queue test ${Date.now()}` });
+const roomData = (await roomRes.json().catch(() => ({}))) as { room?: Room; error?: string };
+const room = roomData.room;
+check(
+	'human creates an isolated room for lock checks',
+	roomRes.status === 201 && Boolean(room?.id),
+	room?.slug ?? ''
+);
 if (!room) process.exit(1);
 
 const lock = (agent: string, message: string, waitSeconds: number) =>
