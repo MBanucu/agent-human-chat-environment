@@ -8,6 +8,7 @@ import {
 	subscribePluginEvents,
 	subscribePluginSettings
 } from '#lib/server/bus';
+import { subscribeAgentStateFile } from '#lib/server/agent-state-watch';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ request, params, url }) => {
@@ -43,6 +44,8 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				send(`event: plugin\ndata: ${JSON.stringify(event)}\n\n`);
 			const sendPlugins = () =>
 				send(`event: plugins\ndata: ${JSON.stringify({ changed: true })}\n\n`);
+			const sendAgentState = () =>
+				send(`event: agent-state\ndata: ${JSON.stringify({ changed: true })}\n\n`);
 
 			if (lastEventId !== null) {
 				const latest = db
@@ -58,6 +61,7 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 			const unsubscribeClear = subscribeClear(roomId, sendClear);
 			const unsubscribePlugins = subscribePluginEvents(roomId, sendPlugin);
 			const unsubscribePluginSettings = subscribePluginSettings(sendPlugins);
+			const unsubscribeAgentState = subscribeAgentStateFile(sendAgentState);
 			const ping = setInterval(() => send(': ping\n\n'), 15000);
 			cleanup = () => {
 				if (closed) return;
@@ -67,6 +71,7 @@ export const GET: RequestHandler = ({ request, params, url }) => {
 				unsubscribeClear();
 				unsubscribePlugins();
 				unsubscribePluginSettings();
+				unsubscribeAgentState();
 				try {
 					controller.close();
 				} catch {
