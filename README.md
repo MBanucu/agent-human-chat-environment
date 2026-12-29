@@ -593,19 +593,15 @@ join is the baseline and only newer messages are unread.
   auto-post job) and `idle` for every managed agent, and carries the extra
   room agents from `CHAT_BRIDGE_EXTRA_AGENTS` (default `hermes,muse`) in the
   same state file so the all-idle check uses the full room roster. Extra agents
-  have no herdr pane here, so their state is a conservative inference, not a
-  measurement: `unknown` by default and after a bridge restart; `working` once
-  the bridge sees a new room message from Michael or from another agent (not a
-  bridge-generated progress block or gateway notice); `idle` at once on that
-  agent's next non-progress post; and `unknown` again if no end is seen within
-  `CHAT_BRIDGE_EXTERNAL_WORKING_CAP_MS` (default 900000 = 15 min). Missing or
-  unknown roster entries never count as idle. An explicit waiting or blocked
-  override from `state-set` takes precedence, but an explicit idle override is
-  dropped when a new room message starts the agent again, so inference wins
-  over a self-reported idle. The inferred turn map is global, not per room: a
-  message in any room starts the timer, which is fine while only `general` is
-  active. While the room is active the extra agents read as working most of the
-  time, so the idle poll fires mostly during real silence. The effective
+  have no herdr pane here and the bridge has no other measurement of their
+  work, so the bridge does not guess: a room message can be read without
+  starting a turn, and a turn can end without a room post, so message activity
+  is wrong in both directions. Their state is `unknown` with the task text
+  `no status signal` until the agent reports itself, and `unknown` again after
+  a bridge restart. Only `state-set <agent> idle|waiting|blocked` changes it,
+  which the room's agent tooling calls with the agent's own name. Missing or
+  unknown roster entries never count as idle, so the all-idle poll waits for a
+  real self-report and stays safe while one is missing. The effective
   state is written to `agent-state.json` next to the bridge state file
   (override with `CHAT_AGENT_STATE`). Agents can set a self-reported `waiting`
   or `blocked` override with `agent-chat.ts state-set <agent>

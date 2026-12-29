@@ -61,7 +61,6 @@ import { RecoveryManager, resolveRecoveryDir } from './lib/session-recovery.ts';
 import {
 	activeExplicitState,
 	allAgentsIdle,
-	clearExplicitState,
 	decideIdlePoll,
 	effectiveAgentState,
 	idlePollPayload,
@@ -120,15 +119,14 @@ const IDLE_POLL_OPEN_WINDOW_MS = Number(
 const IDLE_POLL_ROOM_SLUG = process.env.CHAT_BRIDGE_IDLE_POLL_ROOM?.trim() || 'general';
 // Agents that participate in the room but are not managed by this bridge
 // (no herdr pane here). They are listed in the state file so the all-idle
-// check uses the full room roster. Until their own start/end integration
-// exists, their state is a conservative inference: unknown by default,
-// working after a new room message (not a bridge-generated block or notice),
-// idle on their next non-progress post, and unknown again after the cap.
+// check uses the full room roster. The bridge has no measurement of their
+// work: a room message can be read without starting a turn, and a turn can
+// end without a room post, so a guess from messages is wrong in both
+// directions. They stay `unknown` until the agent reports itself with
+// `agent-chat.ts state-set <agent> idle|waiting|blocked`. `unknown` never
+// counts as idle, so the all-idle poll stays safe.
 const EXTRA_AGENTS =
 	parseExplicitAgentNames(process.env.CHAT_BRIDGE_EXTRA_AGENTS ?? 'hermes,muse') ?? [];
-const EXTERNAL_WORKING_CAP_MS = Number(
-	process.env.CHAT_BRIDGE_EXTERNAL_WORKING_CAP_MS ?? 15 * 60 * 1000
-);
 // Intermediate transcript blocks are batched per agent: the window starts at the
 // first queued block of a batch and is not extended by newer blocks.
 const INTERMEDIATE_BATCH_MS = (() => {
@@ -219,11 +217,6 @@ const agentLastActive = new Map<string, string>();
 const effectiveStates: Record<string, AgentStateRecord> = {};
 const roomActivity = new Map<string, { lastHumanMessageId: number; lastAgentMessageId: number }>();
 const lastIdlePollAt = new Map<string, number>();
-const lastAgentMessageAt = new Map<string, { at: number; roomSlug: string }>();
-const externalTurns = new Map<
-	string,
-	{ state: 'unknown' | 'working' | 'idle'; startedAt: number | null; roomSlug: string | null }
->();
 const idleSinceByRoom = new Map<string, number | null>();
 let idlePollArmed = true;
 let rooms: Room[] = [];
@@ -1319,40 +1312,12 @@ async function pollRoom(room: Room): Promise<void> {
 		if (message.id <= (cursors.get(room.id) ?? 0)) continue;
 		const activity = roomActivity.get(room.id) ?? { lastHumanMessageId: 0, lastAgentMessageId: 0 };
 		const notice = isHermesAdapterNotice(message);
-		const progress = message.body.trimStart().startsWith('[intermediate progress update');
 		if (message.author.kind === 'human') {
 			activity.lastHumanMessageId = message.id;
 		} else {
-			const author = message.author.username.toLowerCase();
-			lastAgentMessageAt.set(author, { at: Date.now(), roomSlug: room.slug });
 			// Progress blocks and gateway notices are activity, not an answer.
+			const progress = message.body.trimStart().startsWith('[intermediate progress update');
 			if (!notice && !progress) activity.lastAgentMessageId = message.id;
-		}
-		const authorKey = message.author.username.toLowerCase();
-		for (const extra of EXTRA_AGENTS) {
-			const key = extra.toLowerCase();
-			if (authorKey === key) {
-				if (!notice && !progress) {
-					externalTurns.set(key, { state: 'idle', startedAt: null, roomSlug: room.slug });
-				}
-			} else if (message.author.kind === 'human' || (!notice && !progress)) {
-				const current = externalTurns.get(key);
-				if (current?.state !== 'working') {
-					// Inference wins over a self-reported idle: new room activity
-					// clears an explicit idle override so the agent cannot read
-					// idle for the whole override TTL while the room is active.
-					const active = activeExplicitState(
-						loadExplicitStates(AGENT_STATE_FILE),
-						extra,
-						Date.now()
-					);
-					if (active?.state === 'idle') {
-						clearExplicitState(AGENT_STATE_FILE, extra);
-						log(`cleared explicit idle override for ${extra} after new room activity`);
-					}
-					externalTurns.set(key, { state: 'working', startedAt: Date.now(), roomSlug: room.slug });
-				}
-			}
 		}
 		roomActivity.set(room.id, activity);
 		if (notice) {
@@ -1553,12 +1518,6 @@ function roomRoster(): string[] {
 	return roster;
 }
 
-function externalWorkingTask(name: string): string | null {
-	const turn = externalTurns.get(name.toLowerCase());
-	const roomSlug = turn?.roomSlug ?? lastAgentMessageAt.get(name.toLowerCase())?.roomSlug;
-	return roomSlug ? `inferred working — activity in #${roomSlug}` : 'inferred working';
-}
-
 function noteActivity(): void {
 	idlePollArmed = true;
 	idleSinceByRoom.clear();
@@ -1617,20 +1576,10 @@ function refreshAgentStates(now = Date.now()): void {
 			state = override.state;
 			task = override.state === 'idle' ? null : override.task;
 		} else {
-			const key = name.toLowerCase();
-			const turn = externalTurns.get(key);
-			if (turn?.state === 'working') {
-				if (turn.startedAt !== null && now - turn.startedAt > EXTERNAL_WORKING_CAP_MS) {
-					externalTurns.set(key, { state: 'unknown', startedAt: null, roomSlug: null });
-					state = 'unknown';
-				} else {
-					state = 'working';
-					working = true;
-					task = externalWorkingTask(name);
-				}
-			} else {
-				state = turn?.state ?? 'unknown';
-			}
+			// No measurement and no report: say so. Unknown is not idle, so the
+			// all-idle poll cannot fire on a guess.
+			state = 'unknown';
+			task = 'no status signal';
 		}
 		if (working) anyWorking = true;
 		let lastActive = agentLastActive.get(name) ?? existing.agents[name]?.last_active_at ?? null;
