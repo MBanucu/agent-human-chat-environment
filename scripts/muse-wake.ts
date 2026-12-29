@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 
 type RoomRow = { id: string; slug: string; archived_at?: string | null };
@@ -70,6 +70,37 @@ const TOKEN_FILE = expandHome(
 const STATE_FILE = expandHome(
 	process.env.MUSE_WAKE_STATE?.trim() || join(homedir(), '.local', 'state', 'muse-wake', 'state.json')
 );
+const AGENT_STATE_FILE = expandHome(
+	process.env.CHAT_AGENT_STATE?.trim() ||
+		(process.env.CHAT_BRIDGE_STATE?.trim()
+			? join(dirname(expandHome(process.env.CHAT_BRIDGE_STATE.trim())), 'agent-state.json')
+			: join(homedir(), '.local', 'share', 'agent-human-chat-environment', 'agent-state.json'))
+);
+const AGENT_SIGNAL_FILE = join(
+	dirname(AGENT_STATE_FILE),
+	`${basename(AGENT_STATE_FILE).replace(/\.json$/i, '')}-signals`,
+	'muse.json'
+);
+let publishedSignal: 'idle' | 'working' | null = null;
+
+function publishMuseSignal(state: 'idle' | 'working'): void {
+	if (publishedSignal === state) return;
+	try {
+		mkdirSync(dirname(AGENT_SIGNAL_FILE), { recursive: true, mode: 0o700 });
+		writeFileSync(
+			AGENT_SIGNAL_FILE,
+			`${JSON.stringify({
+				state,
+				task: state === 'working' ? 'processing a chat turn' : '',
+				updated_at: new Date().toISOString()
+			})}\n`,
+			{ mode: 0o600 }
+		);
+		publishedSignal = state;
+	} catch (error: unknown) {
+		log('agent signal write failed:', error instanceof Error ? error.message : String(error));
+	}
+}
 
 function log(...args: unknown[]): void {
 	console.log(new Date().toISOString(), ...args);
@@ -295,6 +326,7 @@ async function sendPrompt(message: Message, generation: number): Promise<void> {
 			return;
 		}
 		log(`waking muse for message #${message.id}`);
+		publishMuseSignal('working');
 		const code = (await runCli(
 			['send', '--thread', MUSE_THREAD, '--wait', MUSE_WAIT, buildPrompt(message)],
 			SEND_TIMEOUT_MS
@@ -308,6 +340,7 @@ async function sendPrompt(message: Message, generation: number): Promise<void> {
 		if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
 	}
 	log(`muse-cli send for message #${message.id} failed after retries`);
+	if (sendsSinceReply === 0) publishMuseSignal('idle');
 }
 
 function enqueue(message: Message): void {
@@ -367,6 +400,7 @@ async function watchReplies(): Promise<void> {
 						// side-chat history from before this service is not posted.
 						state.reply_seq = history.reduce((max, m) => Math.max(max, m.seq), 0);
 						saveState(state);
+						publishMuseSignal('idle');
 						log(`reply baseline at assistant seq ${state.reply_seq}`);
 					} else {
 						for (let index = 0; index < history.length; index++) {
@@ -387,15 +421,21 @@ async function watchReplies(): Promise<void> {
 								sendsSinceReply = 0;
 								state.reply_seq = message.seq;
 								saveState(state);
+								publishMuseSignal('idle');
 								log('reply of cleared room suppressed');
 								continue;
 							}
 							suppressNextReply = false;
 							const posted = await postReply(message.text, generation);
-							if (!posted) break;
+							if (!posted) {
+								// Posting can be retried, but Muse itself finished the turn.
+								publishMuseSignal('idle');
+								break;
+							}
 							sendsSinceReply = 0;
 							state.reply_seq = message.seq;
 							saveState(state);
+							publishMuseSignal('idle');
 						}
 					}
 				}
@@ -482,6 +522,7 @@ async function main(): Promise<void> {
 		saveState(state);
 		log(`new state for #${ROOM_SLUG}: baseline at id ${state.last_id}`);
 	}
+	publishMuseSignal('idle');
 	void watchReplies();
 	let retryDelay = 1000;
 	while (!stopping) {
@@ -527,6 +568,7 @@ async function main(): Promise<void> {
 
 function requestStop(): void {
 	stopping = true;
+	publishMuseSignal('idle');
 	activeController?.abort();
 	for (const child of activeChildren) child.kill('SIGTERM');
 }

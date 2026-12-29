@@ -195,6 +195,7 @@ const baseEnv: NodeJS.ProcessEnv = {
 	AGENT_HUMAN_CHAT_ENVIRONMENT_URL: `http://127.0.0.1:${port}`,
 	MUSE_WAKE_TOKEN_FILE: tokenFile,
 	MUSE_WAKE_STATE: stateFile,
+	CHAT_AGENT_STATE: join(workDir, 'agent-state.json'),
 	MUSE_WAKE_WAIT: '1',
 	MUSE_WAKE_THREAD: 'thread-1',
 	MUSE_CLI: fakeCli,

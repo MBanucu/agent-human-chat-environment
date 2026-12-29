@@ -418,6 +418,37 @@ try {
 		`hermes=${afterMessage.hermes?.state} muse=${afterMessage.muse?.state}`);
 	await stopBridge(children[children.length - 1]!);
 
+	// Scenario F: real runtime signals drive extra-agent state without room inference.
+	setupHarness('f', 400);
+	const signalsDirF = join(root, 'f', 'agent-state-signals');
+	mkdirSync(signalsDirF, { recursive: true, mode: 0o700 });
+	const setSignals = (hermesState: 'working' | 'idle', museState: 'working' | 'idle') => {
+		writeFileSync(join(signalsDirF, 'hermes.json'), JSON.stringify({ state: hermesState, task: hermesState === 'working' ? 'processing a chat turn' : '', updated_at: new Date().toISOString() }), { mode: 0o600 });
+		writeFileSync(join(signalsDirF, 'muse.json'), JSON.stringify({ state: museState, task: museState === 'working' ? 'processing a message' : '', updated_at: new Date().toISOString() }), { mode: 0o600 });
+	};
+	setSignals('working', 'idle');
+	postedPolls = [];
+	messages = [];
+	nextMessageId = 1;
+	seededPolls = [];
+	await startBridge('scenario F');
+	const signalWorking = await waitFor(() => {
+		const agents = loadAgentStates(join(root, 'f', 'agent-state.json')).agents;
+		return agents.hermes?.state === 'working' && agents.hermes?.task === 'processing a chat turn' && agents.muse?.state === 'idle';
+	}, 2500, 'runtime signals shown');
+	check('runtime working and idle signals are shown for extra agents', signalWorking);
+	setSignals('idle', 'idle');
+	const signalIdle = await waitFor(() => {
+		const agents = loadAgentStates(join(root, 'f', 'agent-state.json')).agents;
+		return agents.hermes?.state === 'idle' && agents.muse?.state === 'idle';
+	}, 2500, 'runtime idle signals shown');
+	check('runtime signals are authoritative, including the working to idle transition', signalIdle);
+	addHumanMessage('Question for Hermes while idle');
+	await sleep(500);
+	const afterSignalMessage = loadAgentStates(join(root, 'f', 'agent-state.json')).agents;
+	check('room activity does not override a runtime signal', afterSignalMessage.hermes?.state === 'idle' && afterSignalMessage.muse?.state === 'idle');
+	await stopBridge(children[children.length - 1]!);
+
 	check('no bridge test stdout reported a fatal error',
 		children.every((child) => !(hooks.get(child)?.stderr() ?? '').includes('bridge fatal')));
 } finally {

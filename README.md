@@ -601,11 +601,17 @@ join is the baseline and only newer messages are unread.
   work, so the bridge does not guess: a room message can be read without
   starting a turn, and a turn can end without a room post, so message activity
   is wrong in both directions. Their state is `unknown` with the task text
-  `no status signal` until the agent reports itself, and `unknown` again after
-  a bridge restart. Only `state-set <agent> idle|waiting|blocked` changes it,
-  which the room's agent tooling calls with the agent's own name. Missing or
-  unknown roster entries never count as idle, so the all-idle poll waits for a
-  real self-report and stays safe while one is missing. The effective
+  `no status signal` until their own runtime reports a real start/finish
+  event. A gateway writes `<agent>.json` under the `agent-state-signals/`
+  directory next to the state file, for example `hermes.json` from the
+  gateway's processing-start/completion hooks and `muse.json` from the
+  muse-wake send/reply lifecycle; each writer owns its own file, and the
+  bridge reads `idle` or `working` from it without inferring anything from
+  room messages. Explicit `waiting`/`blocked` overrides still win, and an
+  explicit `state-set <agent> idle` is used only when no runtime signal is
+  present. Missing or unknown roster entries never count as idle, so the
+  all-idle poll waits for a real signal or self-report and stays safe while
+  one is missing. The effective
   state is written to `agent-state.json` next to the bridge state file
   (override with `CHAT_AGENT_STATE`). Agents can set a self-reported `waiting`
   or `blocked` override with `agent-chat.ts state-set <agent>
