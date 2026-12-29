@@ -76,3 +76,46 @@ export function getImageUpload(
 	if (!row) return null;
 	return { mime: row.mime, size: Number(row.size), data: row.data };
 }
+
+/** Default grace period before an unreferenced upload can be removed. */
+export const UPLOAD_RETENTION_HOURS = 24;
+
+function hasReference(db: DatabaseSync, table: string, column: string, needle: string): boolean {
+	const row = db
+		.prepare(`SELECT 1 AS ok FROM ${table} WHERE instr(${column}, ?) > 0 LIMIT 1`)
+		.get(needle);
+	return Boolean(row);
+}
+
+// Remove uploads older than the grace period that no message body and no room
+// archive links to. A pasted image is linked only when its message is sent, so
+// the grace period keeps uploads that are still in a draft.
+export function pruneUnusedUploads(
+	db: DatabaseSync,
+	now = new Date(),
+	retentionHours = UPLOAD_RETENTION_HOURS
+): number {
+	const cutoff = new Date(now.getTime() - retentionHours * 60 * 60 * 1000).toISOString();
+	const candidates = db
+		.prepare('SELECT id FROM uploads WHERE created_at <= ?')
+		.all(cutoff) as unknown as { id: string }[];
+	const tables = new Set(
+		(
+			db
+				.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+				.all() as unknown as { name: string }[]
+		).map((row) => row.name)
+	);
+	const hasMessages = tables.has('messages');
+	const hasArchives = tables.has('room_archives');
+	const remove = db.prepare('DELETE FROM uploads WHERE id = ?');
+	let removed = 0;
+	for (const { id } of candidates) {
+		const needle = `/api/uploads/${id}`;
+		if (hasMessages && hasReference(db, 'messages', 'body', needle)) continue;
+		if (hasArchives && hasReference(db, 'room_archives', 'messages_json', needle)) continue;
+		remove.run(id);
+		removed += 1;
+	}
+	return removed;
+}
