@@ -1816,7 +1816,7 @@ async function main(): Promise<void> {
 	}
 	watcherToken = tokenFor(agents[0] ?? '');
 	const roomData = await api<RoomListResponse>('/api/rooms', { token: watcherToken });
-	rooms = roomData.rooms ?? [];
+	rooms = (roomData.rooms ?? []).filter((room) => !isTestRoom(room));
 	if (!rooms.length) throw new Error('no accessible rooms');
 	loadState();
 	for (const room of rooms) {
@@ -1886,8 +1886,28 @@ async function main(): Promise<void> {
 	}
 }
 
+// Test scripts against a shared service create rooms named `<thing> test <digits>`
+// (slug `thing-test-<digits>`, with a numeric collision suffix). The bridge must
+// not watch them, route their messages to agents or wake agents for test text.
+const TEST_ROOM_SLUG = /-test-\d+(?:-\d+)?$/;
+const skippedTestRooms = new Set<string>();
+
+function isTestRoom(room: Room): boolean {
+	return TEST_ROOM_SLUG.test(room.slug);
+}
+
 function clearForRooms(fresh: Room[]): void {
-	const activeFresh = fresh.filter((room) => !room.archived_at);
+	const activeFresh = fresh.filter((room) => {
+		if (room.archived_at) return false;
+		if (isTestRoom(room)) {
+			if (!skippedTestRooms.has(room.id)) {
+				skippedTestRooms.add(room.id);
+				log(`ignoring test room #${room.slug} (${room.id})`);
+			}
+			return false;
+		}
+		return true;
+	});
 	for (const room of activeFresh) {
 		const nextClear = room.cleared_at ?? null;
 		let dirty = false;

@@ -52,6 +52,23 @@ const room = {
 	archived_at: null as string | null,
 	forked_message_count: 0
 };
+const testRoom = {
+	id: 'room-settings-test',
+	slug: 'settings-test-1798523000000',
+	name: 'Settings test 1798523000000',
+	cleared_at: null as string | null,
+	archived_at: null as string | null,
+	forked_message_count: 0
+};
+const testRoomMessages: StubMessage[] = [
+	{
+		id: 1,
+		room_id: testRoom.id,
+		body: 'core chat should still work while plugins are disabled',
+		created_at: '2026-12-29T05:55:48.000Z',
+		author: { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
+	}
+];
 let messages: StubMessage[] = [];
 let postedPolls: PostedPoll[] = [];
 let seededPolls: { total_votes: number; created_at: string }[] = [];
@@ -97,7 +114,12 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 	}
 	const url = new URL(request.url ?? '/', 'http://127.0.0.1');
 	if (url.pathname === '/api/rooms') {
-		sendJson(response, 200, { rooms: [room] });
+		sendJson(response, 200, { rooms: [room, testRoom] });
+		return;
+	}
+	if (url.pathname === `/api/rooms/${testRoom.id}/messages`) {
+		const after = Number(url.searchParams.get('after') ?? '0');
+		sendJson(response, 200, { messages: testRoomMessages.filter((message) => message.id > after) });
 		return;
 	}
 	if (url.pathname === `/api/rooms/${room.id}/messages`) {
@@ -275,6 +297,16 @@ try {
 	postedPolls = [];
 	messages = [];
 	await startBridge('scenario A');
+	const scenarioAChild = children[children.length - 1]!;
+	await sleep(500);
+	const scenarioAStdout = hooks.get(scenarioAChild)?.stdout() ?? '';
+	check('the bridge does not watch the settings-test room',
+		!scenarioAStdout.includes('watching new room #settings-test-1798523000000') &&
+			scenarioAStdout.includes('ignoring test room #settings-test-1798523000000'),
+		'');
+	check('the bridge never prompts agents for the settings-test room message',
+		!(existsSync(harnessA.herdrLog) && readFileSync(harnessA.herdrLog, 'utf8').includes('core chat should still work')),
+		'');
 	const unknownShown = await waitFor(() => {
 		try {
 			const agents = loadAgentStates(harnessA.stateFile).agents;
