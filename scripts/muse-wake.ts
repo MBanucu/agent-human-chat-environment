@@ -25,7 +25,7 @@ type Message = {
 	author?: MessageAuthor;
 };
 type WakeState = { room_id: string | null; last_id: number; reply_seq: number | null };
-type HistoryMessage = { seq: number; text: string };
+type HistoryMessage = { seq: number; text: string; completed: boolean };
 
 const BASE_URL = (process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084').replace(
 	/\/+$/,
@@ -42,10 +42,6 @@ const MUSE_WAIT_SECONDS = positiveInt(process.env.MUSE_WAKE_WAIT, 2);
 const MUSE_WAIT = String(MUSE_WAIT_SECONDS);
 const SEND_TIMEOUT_MS = MUSE_WAIT_SECONDS * 1000 + 30_000;
 const REPLY_POLL_MS = Math.max(100, positiveInt(process.env.MUSE_WAKE_POLL_MS, 2000));
-// History can expose an assistant message while it is still streaming (a
-// NO_REPLY was observed as "NO" and "NO_RE"), so a reply is only posted once
-// its text has been unchanged for this long, or a newer message follows it.
-const REPLY_STABLE_MS = Math.max(0, positiveInt(process.env.MUSE_WAKE_STABLE_MS, 1500));
 const HISTORY_LIMIT = 50;
 
 function positiveInt(value: string | undefined, fallback: number): number {
@@ -280,7 +276,6 @@ let suppressNextReply = false;
 let suppressUntil = 0;
 const CLEAR_SUPPRESS_MS = 60_000;
 let wakeState: WakeState | null = null;
-let pendingReply: { seq: number; text: string; since: number } | null = null;
 
 function runCli(args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
 	return new Promise((resolve) => {
@@ -355,7 +350,7 @@ function enqueue(message: Message): void {
 
 async function fetchHistory(): Promise<HistoryMessage[] | null> {
 	const { code, stdout } = await runCli(
-		['history', '--thread', MUSE_THREAD, '--limit', String(HISTORY_LIMIT)],
+		['history', '--raw', '--thread', MUSE_THREAD, '--limit', String(HISTORY_LIMIT)],
 		30_000
 	);
 	if (code !== 0) {
@@ -364,26 +359,40 @@ async function fetchHistory(): Promise<HistoryMessage[] | null> {
 	}
 	try {
 		const parsed = JSON.parse(stdout) as unknown;
-		const list = Array.isArray(parsed)
-			? parsed
-			: parsed && typeof parsed === 'object' && Array.isArray((parsed as { messages?: unknown }).messages)
-				? ((parsed as { messages: unknown[] }).messages)
-				: null;
-		if (!list) {
-			log('muse-cli history response is malformed');
+		if (!parsed || typeof parsed !== 'object') {
+			log('muse-cli raw history response is malformed');
+			return null;
+		}
+		const events = (parsed as { chat_events?: unknown }).chat_events;
+		if (!Array.isArray(events)) {
+			log('muse-cli raw history response is malformed');
 			return null;
 		}
 		const messages: HistoryMessage[] = [];
-		for (const item of list) {
+		for (const item of events) {
 			if (!item || typeof item !== 'object') continue;
-			const row = item as { seq?: unknown; text?: unknown; role?: unknown };
-			if (typeof row.seq !== 'number' || typeof row.text !== 'string') continue;
-			if (row.role !== undefined && row.role !== 'assistant') continue;
-			messages.push({ seq: row.seq, text: row.text });
+			const event = item as { seq?: unknown; payload?: unknown };
+			if (typeof event.seq !== 'number' || !event.payload || typeof event.payload !== 'object') continue;
+			const payload = event.payload as {
+				role?: unknown;
+				status?: unknown;
+				display_text_ready?: unknown;
+				display_text?: unknown;
+				content?: unknown;
+			};
+			if (payload.role !== 'assistant') continue;
+			const text =
+				typeof payload.display_text === 'string'
+					? payload.display_text
+					: typeof payload.content === 'string'
+						? payload.content
+						: '';
+			const completed = payload.status === 'completed' && payload.display_text_ready === true;
+			messages.push({ seq: event.seq, text, completed });
 		}
 		return messages.sort((a, b) => a.seq - b.seq);
 	} catch {
-		log('muse-cli history response is not JSON');
+		log('muse-cli raw history response is not JSON');
 		return null;
 	}
 }
@@ -406,15 +415,9 @@ async function watchReplies(): Promise<void> {
 						for (let index = 0; index < history.length; index++) {
 							const message = history[index];
 							if (stopping || message.seq <= state.reply_seq) continue;
-							const followedByNewer = index < history.length - 1;
-							if (!followedByNewer) {
-								if (!pendingReply || pendingReply.seq !== message.seq || pendingReply.text !== message.text) {
-									pendingReply = { seq: message.seq, text: message.text, since: Date.now() };
-									break;
-								}
-								if (Date.now() - pendingReply.since < REPLY_STABLE_MS) break;
-							}
-							pendingReply = null;
+							// A streaming row can be exposed for many seconds and then
+							// complete at the same seq; raw payload status is authoritative.
+							if (!message.completed) break;
 							const generation = roomGeneration;
 							if (suppressNextReply && Date.now() <= suppressUntil) {
 								suppressNextReply = false;
