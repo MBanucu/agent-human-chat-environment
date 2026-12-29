@@ -34,7 +34,24 @@ import { spawn } from 'node:child_process';
 const args = process.argv.slice(2);
 const log = (o) => appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify(o) + '\\n');
 if (args[0] === 'history') {
-	process.stdout.write(readFileSync(process.env.FAKE_HISTORY, 'utf8'));
+	const rows = JSON.parse(readFileSync(process.env.FAKE_HISTORY, 'utf8'));
+	if (args.includes('--raw')) {
+		const chatEvents = rows.map((row) => ({
+			seq: row.seq,
+			event_name: 'message.' + row.role,
+			payload: {
+				role: row.role,
+				message_id: row.message_id,
+				status: row.status ?? 'completed',
+				display_text_ready: row.ready ?? true,
+				display_text: row.text,
+				content: row.text
+			}
+		}));
+		process.stdout.write(JSON.stringify({ chat_events: chatEvents }));
+	} else {
+		process.stdout.write(JSON.stringify(rows));
+	}
 	process.exit(0);
 }
 const prompt = args[args.length - 1] ?? '';
@@ -74,6 +91,7 @@ if (!isNokill) {
 chmodSync(fakeCli, 0o755);
 
 type CliRecord = { phase: 'start' | 'end'; t: number; args: string[] };
+type HistoryRow = { seq: number; role: string; message_id: string; text: string; status?: string; ready?: boolean };
 function cliRecords(): CliRecord[] {
 	try {
 		return readFileSync(cliLog, 'utf8')
@@ -273,20 +291,61 @@ try {
 	}
 	check('handoff reply is posted from history', await waitFor(() => postedBodies.length === 2, 3000) && postedBodies[1] === 'handoff reply with no wake send', JSON.stringify(postedBodies));
 
+	// A streaming row must wait for raw payload status=completed even when its
+	// text is unchanged for longer than the old stability window. The fake
+	// history also serves the old simplified shape, so the old watcher would
+	// post the partial text here.
+	{
+		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as HistoryRow[];
+		const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+		rows.push({
+			seq,
+			role: 'assistant',
+			message_id: `paused-${seq}`,
+			text: 'Excellent. Please',
+			status: 'streaming',
+			ready: false
+		});
+		writeFileSync(historyFile, JSON.stringify(rows));
+		await sleep(350);
+		check('paused streaming text is not posted before completion', postedBodies.length === 2, JSON.stringify(postedBodies));
+		const updated = JSON.parse(readFileSync(historyFile, 'utf8')) as HistoryRow[];
+		updated[updated.length - 1].text =
+			'Excellent. Please start implementation now in parallel with the complete reply.';
+		updated[updated.length - 1].status = 'completed';
+		updated[updated.length - 1].ready = true;
+		writeFileSync(historyFile, JSON.stringify(updated));
+	}
+	check(
+		'paused stream posts once at completion with the full text',
+		await waitFor(() => postedBodies.length === 3, 3000) &&
+			postedBodies[2] === 'Excellent. Please start implementation now in parallel with the complete reply.',
+		JSON.stringify(postedBodies)
+	);
+
 	// A still-streaming assistant message must not be posted as a fragment:
 	// history first shows a partial text, then the completed NO_REPLY.
 	{
-		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as { seq: number; role: string; message_id: string; text: string }[];
+		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as HistoryRow[];
 		const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
-		rows.push({ seq, role: 'assistant', message_id: `partial-${seq}`, text: 'NO_RE' });
+		rows.push({
+			seq,
+			role: 'assistant',
+			message_id: `partial-${seq}`,
+			text: 'NO_RE',
+			status: 'streaming',
+			ready: false
+		});
 		writeFileSync(historyFile, JSON.stringify(rows));
 		await sleep(120);
-		const updated = JSON.parse(readFileSync(historyFile, 'utf8')) as typeof rows;
+		const updated = JSON.parse(readFileSync(historyFile, 'utf8')) as HistoryRow[];
 		updated[updated.length - 1].text = 'NO_REPLY';
+		updated[updated.length - 1].status = 'completed';
+		updated[updated.length - 1].ready = true;
 		writeFileSync(historyFile, JSON.stringify(updated));
 	}
 	await sleep(600);
-	check('streaming fragment is not posted and completed NO_REPLY is suppressed', postedBodies.length === 2, JSON.stringify(postedBodies));
+	check('streaming fragment is not posted and completed NO_REPLY is suppressed', postedBodies.length === 3, JSON.stringify(postedBodies));
 
 	// Wake on every message from another author; muse's own messages are skipped.
 	writeEvent(messageEvent(13, 'hermes', 'no mention here'));
@@ -302,7 +361,7 @@ try {
 	writeEvent(messageEvent(16, 'freebuff-24', 'a message from an agent'));
 	check('wakes on a later agent message', await waitFor(() => cliCalls().length === 4, 3000));
 	check('later prompt has id 16', idsIn(cliCalls()[3]?.prompt ?? '') === '#16', idsIn(cliCalls()[3]?.prompt ?? ''));
-	check('each reply is posted to the room', await waitFor(() => postedBodies.length === 5, 4000), JSON.stringify(postedBodies));
+	check('each reply is posted to the room', await waitFor(() => postedBodies.length === 6, 4000), JSON.stringify(postedBodies));
 
 	// Reconnect: replay at or below the cursor is ignored; every queued message runs separately.
 	endStream();
@@ -324,7 +383,7 @@ try {
 		calls.length >= 7 && calls[5] !== undefined && calls[4] !== undefined && calls[5].start - calls[4].start < 550,
 		calls.slice(4, 7).map((call) => `${call.start}`).join(' ')
 	);
-	check('sleepy replies posted in order', await waitFor(() => postedBodies.length === 8, 4000) && postedBodies.slice(5).join('|') === 'reply to #17|reply to #18|reply to #19', JSON.stringify(postedBodies));
+	check('sleepy replies posted in order', await waitFor(() => postedBodies.length === 9, 4000) && postedBodies.slice(6).join('|') === 'reply to #17|reply to #18|reply to #19', JSON.stringify(postedBodies));
 
 	// Clear resets the cursor and a new message with id 1 wakes.
 	endStream();
@@ -335,7 +394,7 @@ try {
 	writeEvent(messageEvent(1, 'michael', 'after clear'));
 	check('clear resets the cursor so id 1 wakes', await waitFor(() => cliCalls().length === 8, 3000));
 	check('post-clear call has id 1', idsIn(cliCalls()[7]?.prompt ?? '') === '#1', idsIn(cliCalls()[7]?.prompt ?? ''));
-	check('post-clear reply posted', await waitFor(() => postedBodies.length === 9, 3000));
+	check('post-clear reply posted', await waitFor(() => postedBodies.length === 10, 3000));
 
 	// NO_REPLY suppression: the turn runs but nothing is posted.
 	writeEvent(messageEvent(2, 'michael', 'noreply please'));
@@ -344,7 +403,7 @@ try {
 	await sleep(400);
 	check(
 		'NO_REPLY reply is not posted',
-		postedBodies.length === 9 && !postedBodies.some((body) => body.includes('NO_REPLY')),
+		postedBodies.length === 10 && !postedBodies.some((body) => body.includes('NO_REPLY')),
 		JSON.stringify(postedBodies)
 	);
 
@@ -353,10 +412,10 @@ try {
 	check('longreply message wakes muse', await waitFor(() => cliCalls().length === 10, 3000));
 	check(
 		'long reply posted in two chunks of at most 8000 chars',
-		await waitFor(() => postedBodies.length === 11, 4000) &&
-			postedBodies[9] === 'A'.repeat(8000) &&
-			postedBodies[10] === 'B'.repeat(5000),
-		`${postedBodies[9]?.length}/${postedBodies[10]?.length}`
+		await waitFor(() => postedBodies.length === 12, 4000) &&
+			postedBodies[10] === 'A'.repeat(8000) &&
+			postedBodies[11] === 'B'.repeat(5000),
+		`${postedBodies[10]?.length}/${postedBodies[11]?.length}`
 	);
 
 	// Clear cancels an in-flight Muse turn and drops its reply.
@@ -373,12 +432,12 @@ try {
 	// The slowclear reply lands in history about 3s after its send; the watcher
 	// must suppress it instead of posting it into the cleared room.
 	await sleep(3600);
-	check('reply of cleared in-flight turn is not posted', postedBodies.length === 11, JSON.stringify(postedBodies));
+	check('reply of cleared in-flight turn is not posted', postedBodies.length === 12, JSON.stringify(postedBodies));
 	writeEvent(messageEvent(1, 'michael', 'after clear again'));
 	check('message after clear wakes muse', await waitFor(() => cliCalls().length === 12, 3000));
 	check('post-clear-again reply posted',
-		await waitFor(() => postedBodies.length === 12, 3000) && postedBodies[11] === 'reply to #1',
-		JSON.stringify(postedBodies.slice(11))
+		await waitFor(() => postedBodies.length === 13, 3000) && postedBodies[12] === 'reply to #1',
+		JSON.stringify(postedBodies.slice(12))
 	);
 
 	// Regression: a child killed on clear with no detached appender must not
@@ -404,15 +463,15 @@ try {
 	await waitFor(() => wakeOut.includes('muse-cli send for message #5 exited null'), 8000);
 	check(
 		'killed in-flight turn: no reply for killed message',
-		postedBodies.length === 12,
+		postedBodies.length === 13,
 		JSON.stringify(postedBodies)
 	);
 	writeEvent(messageEvent(1, 'michael', 'after nokill clear'));
 	check('message after nokill clear wakes muse', await waitFor(() => cliCalls().length === 14, 3000));
 	check(
 		'post-nokill-clear reply posted',
-		await waitFor(() => postedBodies.length === 13, 3000) && postedBodies[12] === 'reply to #1',
-		JSON.stringify(postedBodies.slice(12))
+		await waitFor(() => postedBodies.length === 14, 3000) && postedBodies[13] === 'reply to #1',
+		JSON.stringify(postedBodies.slice(13))
 	);
 
 	// Shutdown exits promptly even while a Muse turn is still running.
@@ -431,7 +490,7 @@ try {
 	const exited = await waitFor(() => wake !== null && wake.exitCode !== null, 2000);
 	const stopMs = Date.now() - stopAt;
 	check('SIGTERM exits quickly while muse-cli is running', exited && stopMs < 1500, `${stopMs}ms`);
-	check('pending slow reply is not posted after shutdown', postedBodies.length === 13, JSON.stringify(postedBodies));
+	check('pending slow reply is not posted after shutdown', postedBodies.length === 14, JSON.stringify(postedBodies));
 
 	if (failed) {
 		console.error('Muse wake check failed.');
