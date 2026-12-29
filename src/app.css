@@ -759,6 +759,15 @@ textarea {
 	flex: 0 0 auto;
 }
 
+.composer-notice {
+	margin: 0;
+	padding: 0.4rem 1rem;
+	border-top: 1px solid var(--border);
+	background: var(--panel);
+	color: var(--danger, #c0392b);
+	font-size: 0.85rem;
+}
+
 .workspace {
 	flex: 1;
 	min-height: 0;

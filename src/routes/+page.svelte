@@ -82,6 +82,8 @@
 	let copyNotice = $state<{ id: number; text: string } | null>(null);
 	let copyTimer: ReturnType<typeof setTimeout> | undefined;
 	let sending = $state(false);
+	let uploadingImages = $state(false);
+	let imageNotice = $state('');
 	let clearing = $state(false);
 	let roomArchiving = $state(false);
 	let clearStatus = $state('');
@@ -736,6 +738,67 @@
 		void submitDraft();
 	}
 
+	function insertIntoDraft(snippet: string): void {
+		const element = draftEl;
+		const start = element?.selectionStart ?? draft.length;
+		const end = element?.selectionEnd ?? draft.length;
+		const before = draft.slice(0, start);
+		const after = draft.slice(end);
+		const prefix = before && !before.endsWith('\n') ? '\n' : '';
+		const suffix = after && !after.startsWith('\n') ? '\n' : '';
+		draft = `${before}${prefix}${snippet}${suffix}${after}`;
+		const caret = before.length + prefix.length + snippet.length + suffix.length;
+		void tick().then(() => {
+			draftEl?.focus();
+			draftEl?.setSelectionRange(caret, caret);
+			resizeDraft();
+		});
+	}
+
+	// Pasting an image uploads the bytes and inserts a markdown image link at
+	// the caret. Plain-text pastes keep the browser default behaviour.
+	async function handleDraftPaste(event: ClipboardEvent): Promise<void> {
+		const items = Array.from(event.clipboardData?.items ?? []);
+		const imageItems = items.filter(
+			(item) => item.kind === 'file' && item.type.startsWith('image/')
+		);
+		if (imageItems.length === 0) return;
+		event.preventDefault();
+		const files = imageItems
+			.map((item) => item.getAsFile())
+			.filter((file): file is File => file !== null);
+		if (files.length === 0) return;
+		imageNotice = '';
+		uploadingImages = true;
+		const snippets: string[] = [];
+		try {
+			for (const file of files) {
+				const response = await fetch('/api/uploads', {
+					method: 'POST',
+					headers: { 'content-type': file.type || 'application/octet-stream' },
+					body: file
+				});
+				if (!response.ok) {
+					const data = (await response.json().catch(() => ({}))) as { error?: string };
+					imageNotice =
+						data.error === 'image_too_large'
+							? 'Image is too large (max 5 MB).'
+							: data.error === 'unsupported_image_type'
+								? 'Unsupported image. Use PNG, JPEG, GIF or WebP.'
+								: 'Image upload failed.';
+					continue;
+				}
+				const data = (await response.json()) as { url: string };
+				snippets.push(`![image](${data.url})`);
+			}
+			if (snippets.length > 0) insertIntoDraft(snippets.join('\n'));
+		} catch {
+			imageNotice = 'Image upload failed.';
+		} finally {
+			uploadingImages = false;
+		}
+	}
+
 	function handleDraftKeydown(event: KeyboardEvent): void {
 		if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing) return;
 		event.preventDefault();
@@ -1100,9 +1163,15 @@
 								autocomplete="off"
 								oninput={resizeDraft}
 								onkeydown={handleDraftKeydown}
+								onpaste={(event) => void handleDraftPaste(event)}
 							></textarea>
-							<button type="submit" disabled={sending || !draft.trim()}>Send</button>
+							<button type="submit" disabled={sending || uploadingImages || !draft.trim()}>
+								{uploadingImages ? 'Uploading…' : 'Send'}
+							</button>
 						</form>
+						{#if imageNotice}
+							<p class="composer-notice" role="alert">{imageNotice}</p>
+						{/if}
 					{/if}
 				</div>
 
