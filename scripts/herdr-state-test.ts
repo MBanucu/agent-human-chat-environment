@@ -81,25 +81,62 @@ try {
 		'status event maps running to working',
 		runningEvent !== null && runningEvent.type === 'status' && runningEvent.status === 'working'
 	);
-	const turnEvent = parseHerdrEventLine(
+	// Live wire shape captured from herdr: snake_case envelope event kind and
+	// the turn record flattened into data (`data.event`).
+	const liveTurnLine = (event: string, extra: Record<string, unknown> = {}) =>
+		JSON.stringify({
+			event: 'pane_agent_turn_event',
+			data: {
+				type: 'pane_agent_turn_event',
+				pane_id: 'wK:p35',
+				workspace_id: 'wK',
+				source: 'freebuff',
+				agent: 'freebuff',
+				event,
+				turn_id: 'b509ac6d-e928-4242-8e09-915473623dbb',
+				seq: 1798522550460,
+				...extra
+			}
+		});
+	const turnEvent = parseHerdrEventLine(liveTurnLine('turn_started'));
+	check(
+		'live turn_started maps to a running turn event',
+		turnEvent !== null && turnEvent.type === 'turn' && turnEvent.paneId === 'wK:p35' && turnEvent.phase === 'running'
+	);
+	const acceptedEvent = parseHerdrEventLine(liveTurnLine('prompt_accepted'));
+	check(
+		'live prompt_accepted maps to an accepted turn event',
+		acceptedEvent !== null && acceptedEvent.type === 'turn' && acceptedEvent.phase === 'accepted'
+	);
+	const resumedEvent = parseHerdrEventLine(liveTurnLine('turn_resumed'));
+	check(
+		'live turn_resumed maps to a running turn event',
+		resumedEvent !== null && resumedEvent.type === 'turn' && resumedEvent.phase === 'running'
+	);
+	const blockedEvent = parseHerdrEventLine(liveTurnLine('turn_blocked', { kind: 'question' }));
+	check(
+		'live turn_blocked maps to a blocked turn event',
+		blockedEvent !== null && blockedEvent.type === 'turn' && blockedEvent.phase === 'blocked'
+	);
+	const completedEvent = parseHerdrEventLine(liveTurnLine('turn_completed', { outcome: 'done' }));
+	check(
+		'live turn_completed maps to a completed turn event',
+		completedEvent !== null && completedEvent.type === 'turn' && completedEvent.phase === 'completed'
+	);
+	const readyEvent = parseHerdrEventLine(liveTurnLine('session_ready'));
+	check(
+		'live session_ready maps to a ready turn event',
+		readyEvent !== null && readyEvent.type === 'turn' && readyEvent.phase === 'ready'
+	);
+	const legacyTurnEvent = parseHerdrEventLine(
 		JSON.stringify({
 			event: 'pane.agent_turn_event',
 			data: { pane_id: 'wK:p35', record: { event: 'turn_started' } }
 		})
 	);
 	check(
-		'turn_started maps to a running turn event',
-		turnEvent !== null && turnEvent.type === 'turn' && turnEvent.phase === 'running'
-	);
-	const readyEvent = parseHerdrEventLine(
-		JSON.stringify({
-			event: 'pane.agent_turn_event',
-			data: { pane_id: 'wK:p35', record: { event: 'session_ready' } }
-		})
-	);
-	check(
-		'session_ready maps to a ready turn event',
-		readyEvent !== null && readyEvent.type === 'turn' && readyEvent.phase === 'ready'
+		'legacy dotted turn event with nested record still maps',
+		legacyTurnEvent !== null && legacyTurnEvent.type === 'turn' && legacyTurnEvent.phase === 'running'
 	);
 	check('unrelated events are ignored', parseHerdrEventLine(JSON.stringify({ event: 'pane.title', data: {} })) === null);
 	check('invalid event lines are ignored', parseHerdrEventLine('not json') === null);
@@ -148,8 +185,18 @@ try {
 				);
 				socket.write(
 					`${JSON.stringify({
-						event: 'pane.agent_turn_event',
-						data: { pane_id: 'wK:p35', record: { event: 'turn_completed' } }
+						event: 'pane_agent_turn_event',
+						data: {
+							type: 'pane_agent_turn_event',
+							pane_id: 'wK:p35',
+							workspace_id: 'wK',
+							source: 'freebuff',
+							agent: 'freebuff',
+							event: 'turn_completed',
+							outcome: 'done',
+							turn_id: 't1',
+							seq: 2
+						}
 					})}\n`
 				);
 			}

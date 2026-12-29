@@ -106,9 +106,14 @@ export function parseHerdrEventLine(line: string): HerdrFeedEvent | null {
 		if (typeof data.pane_id !== 'string') return null;
 		return { type: 'status', paneId: data.pane_id, status: normalizeHerdrStatus(data.agent_status) };
 	}
-	if (parsed.event === 'pane.agent_turn_event') {
+	// Live herdr serializes the envelope event kind as snake_case
+	// (`pane_agent_turn_event`) and flattens the turn record into `data`
+	// (`data.event`), unlike the dotted subscription request name and the
+	// nested `data.record` shape. Accept both so a socket or fixture of either
+	// shape maps to the same turn event.
+	if (parsed.event === 'pane_agent_turn_event' || parsed.event === 'pane.agent_turn_event') {
 		if (typeof data.pane_id !== 'string') return null;
-		const record = isRecord(data.record) ? data.record : {};
+		const record = isRecord(data.record) ? data.record : data;
 		if (typeof record.event !== 'string') return null;
 		const phase = turnPhaseForEvent(record.event);
 		if (!phase) return null;
