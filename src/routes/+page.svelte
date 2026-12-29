@@ -784,7 +784,7 @@
 						>
 							<strong>@{agent.name}</strong>
 							<span>{agent.state}</span>
-							{#if agent.source === 'agent' && (agent.state === 'waiting' || agent.state === 'blocked')}
+							{#if agent.source === 'agent'}
 								<span class="agent-state-self">self-reported</span>
 							{/if}
 							{#if agent.task}

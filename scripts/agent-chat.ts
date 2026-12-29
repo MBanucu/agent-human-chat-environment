@@ -38,6 +38,7 @@ import {
 	activeExplicitState,
 	clearExplicitState,
 	formatStateTable,
+	isExternalAgentName,
 	loadAgentStates,
 	loadExplicitStates,
 	resolveAgentStateFile,
@@ -327,7 +328,7 @@ try {
 			if (override && record.state !== 'working') {
 				file.agents[agent] = {
 					state: override.state,
-					task: override.task,
+					task: override.state === 'idle' ? null : override.task,
 					updated_at: override.updated_at,
 					last_active_at: record.last_active_at,
 					source: 'agent'
@@ -342,7 +343,10 @@ try {
 		if (wanted === 'working') {
 			throw new Error('working is derived by the bridge and cannot be set; use waiting, blocked, or idle');
 		}
-		if (wanted === 'idle') {
+		if (wanted === 'idle' && isExternalAgentName(name)) {
+			setExplicitState(stateFile, name, 'idle', '');
+			console.log(`@${name} state set to idle (self-reported)`);
+		} else if (wanted === 'idle') {
 			const cleared = clearExplicitState(stateFile, name);
 			console.log(
 				cleared ? `cleared explicit state for @${name}` : `@${name} has no explicit state`

@@ -884,6 +884,11 @@ textarea {
 	color: var(--muted);
 }
 
+.agent-state.unknown {
+	color: var(--muted);
+	border-style: dashed;
+}
+
 .agent-state.working {
 	color: #68d391;
 	border-color: #2f855a;

@@ -593,15 +593,24 @@ join is the baseline and only newer messages are unread.
   auto-post job) and `idle` for every managed agent, and carries the extra
   room agents from `CHAT_BRIDGE_EXTRA_AGENTS` (default `hermes,muse`) in the
   same state file so the all-idle check uses the full room roster. Extra agents
-  count as `working` while they posted a message within
-  `CHAT_BRIDGE_EXTERNAL_ACTIVE_MS` (default 120000) and use explicit overrides
-  otherwise; a missing roster entry is never treated as idle. The effective
+  have no herdr pane here, so their state is a conservative inference, not a
+  measurement: `unknown` by default and after a bridge restart; `working` once
+  the bridge sees a new room message from Michael or from another agent (not a
+  bridge-generated progress block or gateway notice); `idle` at once on that
+  agent's next non-progress post; and `unknown` again if no end is seen within
+  `CHAT_BRIDGE_EXTERNAL_WORKING_CAP_MS` (default 900000 = 15 min). Missing or
+  unknown roster entries never count as idle, and an explicit
+  waiting/blocked/idle override from `state-set` takes precedence. While the
+  room is active the extra agents read as working most of the time, so the idle
+  poll fires mostly during real silence. The effective
   state is written to `agent-state.json` next to the bridge state file
   (override with `CHAT_AGENT_STATE`). Agents can set a self-reported `waiting`
   or `blocked` override with `agent-chat.ts state-set <agent>
   waiting|blocked <task...>` (TTL 24 h, cleared with `state-set <agent> idle`);
-  `working` is derived and rejected by `state-set`, and `agent-chat.ts state
-  <agent>` prints the current state of all agents. The room page shows a state
+  `working` is derived and rejected by `state-set`; for an extra agent
+  `state-set <agent> idle` stores an explicit idle signal instead of clearing
+  an override, and `agent-chat.ts state <agent>` prints the current state of
+  all agents. The room page shows a state
   strip in `#general` from the read-only `agent-state` plugin. When every
   roster agent is idle for `CHAT_BRIDGE_IDLE_POLL_MS` (default 300000), no work
   is pending, no poll is open for the full roster, no human message is

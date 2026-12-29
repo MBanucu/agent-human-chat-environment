@@ -91,6 +91,10 @@ try {
 	check('allAgentsIdle requires every agent idle', allAgentsIdle(reread.agents, ['freebuff-26', 'freebuff-27']) === false);
 	check('allAgentsIdle is true for one idle agent', allAgentsIdle(reread.agents, ['freebuff-26']) === true);
 	check('allAgentsIdle is false for an empty agent list', allAgentsIdle(reread.agents, []) === false);
+	check('an unknown agent is not idle', allAgentsIdle({
+		...reread.agents,
+		'freebuff-27': { ...reread.agents['freebuff-27']!, state: 'unknown' }
+	}, ['freebuff-26', 'freebuff-27']) === false);
 	check('state file is owner-only', (statSync(stateFile).mode & 0o077) === 0, String(statSync(stateFile).mode & 0o777));
 
 	// Idle-poll decision guards.
@@ -132,6 +136,8 @@ try {
 	mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
 	writeFileSync(join(tokenDir, 'freebuff-27.token'), 'test-token\n', { mode: 0o600 });
 	chmodSync(join(tokenDir, 'freebuff-27.token'), 0o600);
+	writeFileSync(join(tokenDir, 'hermes.token'), 'test-token-hermes\n', { mode: 0o600 });
+	chmodSync(join(tokenDir, 'hermes.token'), 0o600);
 	saveAgentStates(stateFile, {
 		updated_at: new Date(now).toISOString(),
 		agents: {
@@ -154,6 +160,17 @@ try {
 	check('CLI state-set rejects an unknown state', badOut.status !== 0 && badOut.stderr.includes('state must be waiting, blocked, or idle'));
 	const workingOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'working'], { env, encoding: 'utf8' });
 	check('CLI state-set rejects working as derived', workingOut.status !== 0 && workingOut.stderr.includes('derived by the bridge'));
+	saveAgentStates(stateFile, {
+		updated_at: new Date(now).toISOString(),
+		agents: {
+			'freebuff-27': { state: 'idle', task: null, updated_at: new Date(now).toISOString(), last_active_at: null, source: 'bridge' },
+			hermes: { state: 'unknown', task: null, updated_at: new Date(now).toISOString(), last_active_at: null, source: 'bridge' }
+		}
+	});
+	const hermesIdle = spawnSync(process.execPath, [cliPath, 'state-set', 'hermes', 'idle'], { env, encoding: 'utf8' });
+	check('CLI state-set idle stores an explicit idle signal for an extra agent', hermesIdle.status === 0 && hermesIdle.stdout.includes('@hermes state set to idle (self-reported)'), hermesIdle.stdout || hermesIdle.stderr);
+	const hermesState = spawnSync(process.execPath, [cliPath, 'state', 'hermes'], { env, encoding: 'utf8' });
+	check('CLI state shows the extra agent as self-reported idle', hermesState.status === 0 && hermesState.stdout.includes('@hermes: idle (self-reported)'), hermesState.stdout || hermesState.stderr);
 	const longTask = 'x'.repeat(260);
 	const longOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'blocked', longTask], { env, encoding: 'utf8' });
 	check('CLI state-set reports a shortened task', longOut.status === 0 && longOut.stdout.includes('shortened to 200 characters'), longOut.stdout || longOut.stderr);

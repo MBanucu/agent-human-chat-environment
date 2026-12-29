@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export type AgentActivityState = 'idle' | 'working' | 'waiting' | 'blocked';
+export type AgentActivityState = 'idle' | 'working' | 'waiting' | 'blocked' | 'unknown';
 
 export type AgentStateRecord = {
 	state: AgentActivityState;
@@ -21,7 +21,7 @@ export type AgentStateFile = {
 };
 
 export type ExplicitAgentState = {
-	state: 'waiting' | 'blocked';
+	state: 'idle' | 'waiting' | 'blocked';
 	task: string;
 	updated_at: string;
 	expires_at: string | null;
@@ -48,6 +48,17 @@ export function resolveAgentStateFile(env: NodeJS.ProcessEnv = process.env, home
 	const bridgeState = env.CHAT_BRIDGE_STATE?.trim();
 	if (bridgeState) return join(dirname(bridgeState), 'agent-state.json');
 	return join(home, '.local', 'share', 'agent-human-chat-environment', 'agent-state.json');
+}
+
+export function isExternalAgentName(name: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	const raw = env.CHAT_BRIDGE_EXTRA_AGENTS ?? 'hermes,muse';
+	const extras = new Set(
+		raw
+			.split(',')
+			.map((part) => part.trim().toLowerCase())
+			.filter(Boolean)
+	);
+	return extras.has(name.toLowerCase());
 }
 
 export function resolveOverridesFile(stateFile: string): string {
@@ -88,7 +99,13 @@ function normalizeStateRecord(raw: unknown, fallbackNow: string): AgentStateReco
 	if (!raw || typeof raw !== 'object') return null;
 	const record = raw as Record<string, unknown>;
 	const state = record.state;
-	if (state !== 'idle' && state !== 'working' && state !== 'waiting' && state !== 'blocked') {
+	if (
+		state !== 'idle' &&
+		state !== 'working' &&
+		state !== 'waiting' &&
+		state !== 'blocked' &&
+		state !== 'unknown'
+	) {
 		return null;
 	}
 	return {
@@ -129,11 +146,14 @@ export function loadExplicitStates(stateFile: string): ExplicitStateFile {
 		for (const [name, value] of Object.entries(raw.agents as Record<string, unknown>)) {
 			if (!value || typeof value !== 'object') continue;
 			const record = value as Record<string, unknown>;
-			if (record.state !== 'waiting' && record.state !== 'blocked') continue;
-			if (typeof record.task !== 'string' || !record.task.trim()) continue;
+			if (record.state !== 'idle' && record.state !== 'waiting' && record.state !== 'blocked') {
+				continue;
+			}
+			const task = typeof record.task === 'string' ? record.task.trim() : '';
+			if (record.state !== 'idle' && !task) continue;
 			agents[name] = {
 				state: record.state,
-				task: record.task.trim(),
+				task,
 				updated_at: typeof record.updated_at === 'string' ? record.updated_at : now,
 				expires_at: typeof record.expires_at === 'string' ? record.expires_at : null
 			};
@@ -152,13 +172,13 @@ export function saveExplicitStates(stateFile: string, file: ExplicitStateFile): 
 export function setExplicitState(
 	stateFile: string,
 	agent: string,
-	state: 'waiting' | 'blocked',
+	state: 'idle' | 'waiting' | 'blocked',
 	task: string,
 	now = Date.now(),
 	ttlMs = EXPLICIT_STATE_TTL_MS
 ): ExplicitAgentState {
 	const trimmed = task.trim().slice(0, AGENT_TASK_MAX);
-	if (!trimmed) throw new Error('task text is required for waiting/blocked state');
+	if (state !== 'idle' && !trimmed) throw new Error('task text is required for waiting/blocked state');
 	const file = loadExplicitStates(stateFile);
 	const entry: ExplicitAgentState = {
 		state,
@@ -280,8 +300,7 @@ export function formatStateTable(file: AgentStateFile, agents: string[]): string
 			continue;
 		}
 		const task = record.task ? ` — ${record.task}` : '';
-		const selfReported =
-			record.state === 'waiting' || record.state === 'blocked' ? ' (self-reported)' : '';
+		const selfReported = record.source === 'agent' ? ' (self-reported)' : '';
 		lines.push(`@${name}: ${record.state}${selfReported}${task} (updated ${record.updated_at})`);
 	}
 	return lines.join('\n');

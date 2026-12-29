@@ -119,12 +119,14 @@ const IDLE_POLL_OPEN_WINDOW_MS = Number(
 const IDLE_POLL_ROOM_SLUG = process.env.CHAT_BRIDGE_IDLE_POLL_ROOM?.trim() || 'general';
 // Agents that participate in the room but are not managed by this bridge
 // (no herdr pane here). They are listed in the state file so the all-idle
-// check uses the full room roster; their working state comes from recent
-// message activity and their waiting/blocked state from explicit overrides.
+// check uses the full room roster. Until their own start/end integration
+// exists, their state is a conservative inference: unknown by default,
+// working after a new room message (not a bridge-generated block or notice),
+// idle on their next non-progress post, and unknown again after the cap.
 const EXTRA_AGENTS =
 	parseExplicitAgentNames(process.env.CHAT_BRIDGE_EXTRA_AGENTS ?? 'hermes,muse') ?? [];
-const EXTERNAL_AGENT_ACTIVE_MS = Number(
-	process.env.CHAT_BRIDGE_EXTERNAL_ACTIVE_MS ?? 120000
+const EXTERNAL_WORKING_CAP_MS = Number(
+	process.env.CHAT_BRIDGE_EXTERNAL_WORKING_CAP_MS ?? 15 * 60 * 1000
 );
 // Intermediate transcript blocks are batched per agent: the window starts at the
 // first queued block of a batch and is not extended by newer blocks.
@@ -217,6 +219,10 @@ const effectiveStates: Record<string, AgentStateRecord> = {};
 const roomActivity = new Map<string, { lastHumanMessageId: number; lastAgentMessageId: number }>();
 const lastIdlePollAt = new Map<string, number>();
 const lastAgentMessageAt = new Map<string, { at: number; roomSlug: string }>();
+const externalTurns = new Map<
+	string,
+	{ state: 'unknown' | 'working' | 'idle'; startedAt: number | null; roomSlug: string | null }
+>();
 const idleSinceByRoom = new Map<string, number | null>();
 let idlePollArmed = true;
 let rooms: Room[] = [];
@@ -1312,14 +1318,28 @@ async function pollRoom(room: Room): Promise<void> {
 		if (message.id <= (cursors.get(room.id) ?? 0)) continue;
 		const activity = roomActivity.get(room.id) ?? { lastHumanMessageId: 0, lastAgentMessageId: 0 };
 		const notice = isHermesAdapterNotice(message);
+		const progress = message.body.trimStart().startsWith('[intermediate progress update');
 		if (message.author.kind === 'human') {
 			activity.lastHumanMessageId = message.id;
 		} else {
 			const author = message.author.username.toLowerCase();
 			lastAgentMessageAt.set(author, { at: Date.now(), roomSlug: room.slug });
 			// Progress blocks and gateway notices are activity, not an answer.
-			const progress = message.body.trimStart().startsWith('[intermediate progress update');
 			if (!notice && !progress) activity.lastAgentMessageId = message.id;
+		}
+		const authorKey = message.author.username.toLowerCase();
+		for (const extra of EXTRA_AGENTS) {
+			const key = extra.toLowerCase();
+			if (authorKey === key) {
+				if (!notice && !progress) {
+					externalTurns.set(key, { state: 'idle', startedAt: null, roomSlug: room.slug });
+				}
+			} else if (message.author.kind === 'human' || (!notice && !progress)) {
+				const current = externalTurns.get(key);
+				if (current?.state !== 'working') {
+					externalTurns.set(key, { state: 'working', startedAt: Date.now(), roomSlug: room.slug });
+				}
+			}
 		}
 		roomActivity.set(room.id, activity);
 		if (notice) {
@@ -1521,8 +1541,9 @@ function roomRoster(): string[] {
 }
 
 function externalWorkingTask(name: string): string | null {
-	const seen = lastAgentMessageAt.get(name.toLowerCase());
-	return seen ? `recent activity in #${seen.roomSlug}` : null;
+	const turn = externalTurns.get(name.toLowerCase());
+	const roomSlug = turn?.roomSlug ?? lastAgentMessageAt.get(name.toLowerCase())?.roomSlug;
+	return roomSlug ? `inferred working — activity in #${roomSlug}` : 'inferred working';
 }
 
 function noteActivity(): void {
@@ -1567,29 +1588,43 @@ function refreshAgentStates(now = Date.now()): void {
 	const nextAgents: Record<string, AgentStateRecord> = {};
 	for (const name of roster) {
 		const managed = agents.includes(name);
-		let working: boolean;
+		const override = activeExplicitState(overrides, name, now);
+		let state: AgentActivityState;
+		let task: string | null = null;
+		let working = false;
 		if (managed) {
 			working = agentIsWorking(name);
+			state = effectiveAgentState(working, override);
+			if (state === 'waiting' || state === 'blocked') {
+				task = override?.task ?? null;
+			} else if (working) {
+				task = workingTaskFor(name);
+			}
+		} else if (override) {
+			state = override.state;
+			task = override.state === 'idle' ? null : override.task;
 		} else {
-			const recent = lastAgentMessageAt.get(name.toLowerCase());
-			working = recent !== undefined && now - recent.at <= EXTERNAL_AGENT_ACTIVE_MS;
+			const key = name.toLowerCase();
+			const turn = externalTurns.get(key);
+			if (turn?.state === 'working') {
+				if (turn.startedAt !== null && now - turn.startedAt > EXTERNAL_WORKING_CAP_MS) {
+					externalTurns.set(key, { state: 'unknown', startedAt: null, roomSlug: null });
+					state = 'unknown';
+				} else {
+					state = 'working';
+					working = true;
+					task = externalWorkingTask(name);
+				}
+			} else {
+				state = turn?.state ?? 'unknown';
+			}
 		}
 		if (working) anyWorking = true;
-		const override = activeExplicitState(overrides, name, now);
-		const state: AgentActivityState = effectiveAgentState(working, override);
 		let lastActive = agentLastActive.get(name) ?? existing.agents[name]?.last_active_at ?? null;
 		if (working) {
 			lastActive = updatedAt;
 			agentLastActive.set(name, updatedAt);
 		}
-		const task =
-			state === 'waiting' || state === 'blocked'
-				? (override?.task ?? null)
-				: working
-					? managed
-						? workingTaskFor(name)
-						: externalWorkingTask(name)
-					: null;
 		const record: AgentStateRecord = {
 			state,
 			task,

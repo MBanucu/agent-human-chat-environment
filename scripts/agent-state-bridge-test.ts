@@ -70,6 +70,19 @@ function addHumanMessage(body: string): StubMessage {
 	return message;
 }
 
+function addAgentMessage(author: string, body: string): StubMessage {
+	const message: StubMessage = {
+		id: nextMessageId,
+		room_id: room.id,
+		body,
+		created_at: new Date().toISOString(),
+		author: { id: `agent-${author}`, username: author, display_name: author, kind: 'agent' }
+	};
+	nextMessageId += 1;
+	messages.push(message);
+	return message;
+}
+
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
 	response.writeHead(status, { 'content-type': 'application/json' });
 	response.end(JSON.stringify(body));
@@ -260,6 +273,19 @@ try {
 	postedPolls = [];
 	messages = [];
 	await startBridge('scenario A');
+	const unknownShown = await waitFor(() => {
+		try {
+			const agents = loadAgentStates(harnessA.stateFile).agents;
+			return agents.hermes?.state === 'unknown' && agents.muse?.state === 'unknown';
+		} catch {
+			return false;
+		}
+	}, 2000, 'unknown extra agents');
+	check('extra agents start as unknown, not idle', unknownShown);
+	await sleep(900);
+	check('unknown extra agents block the idle poll', postedPolls.length === 0, `polls=${postedPolls.length}`);
+	setExplicitState(harnessA.stateFile, 'hermes', 'idle', '');
+	setExplicitState(harnessA.stateFile, 'muse', 'idle', '');
 	const polled = await waitFor(() => postedPolls.length === 1, 6000, 'idle poll creation');
 	check('an all-idle room creates the automatic poll', polled, JSON.stringify(postedPolls));
 	const payload = postedPolls[0];
@@ -321,7 +347,9 @@ try {
 	await stopBridge(children[children.length - 1]!);
 
 	// Scenario C: a poll with only 2 of 4 votes is still open, so no idle poll.
-	setupHarness('c', 400);
+	const harnessC = setupHarness('c', 400);
+	setExplicitState(harnessC.stateFile, 'hermes', 'idle', '');
+	setExplicitState(harnessC.stateFile, 'muse', 'idle', '');
 	postedPolls = [];
 	messages = [];
 	nextMessageId = 1;
@@ -330,6 +358,43 @@ try {
 	await sleep(1400);
 	check('a poll with two of four votes blocks the idle poll', postedPolls.length === 0, `polls=${postedPolls.length}`);
 	seededPolls = [];
+	await stopBridge(children[children.length - 1]!);
+
+	// Scenario D: conservative inference for extra agents.
+	setupHarness('d', 400);
+	postedPolls = [];
+	messages = [];
+	nextMessageId = 1;
+	seededPolls = [];
+	await startBridge('scenario D');
+	await waitFor(() => {
+		try {
+			const agents = loadAgentStates(children[children.length - 1] ? join(root, 'd', 'agent-state.json') : '').agents;
+			return agents.hermes?.state === 'unknown' && agents.muse?.state === 'unknown';
+		} catch {
+			return false;
+		}
+	}, 2000, 'scenario D unknown');
+	addAgentMessage(agentName, '[intermediate progress update — 1 block]\n\n[2026-12-29T03:00:00.000Z]\nWorking');
+	await sleep(400);
+	const afterProgress = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
+	check('a bridge progress block does not start extra agents',
+		afterProgress.hermes?.state === 'unknown' && afterProgress.muse?.state === 'unknown',
+		`hermes=${afterProgress.hermes?.state} muse=${afterProgress.muse?.state}`);
+	addHumanMessage('New task for the room');
+	const extrasWorking = await waitFor(() => {
+		const agents = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
+		return agents.hermes?.state === 'working' && agents.muse?.state === 'working';
+	}, 3000, 'extras working');
+	check('a new room message starts extra agents as inferred working', extrasWorking);
+	addAgentMessage('hermes', 'Done with the task');
+	const hermesFinished = await waitFor(() => {
+		const agents = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
+		return agents.hermes?.state === 'idle' && agents.muse?.state === 'working';
+	}, 3000, 'hermes idle after finish');
+	check('an extra agent becomes idle at once on its own non-progress message', hermesFinished);
+	await sleep(700);
+	check('no idle poll is created while an extra agent is working or unknown', postedPolls.length === 0, `polls=${postedPolls.length}`);
 	await stopBridge(children[children.length - 1]!);
 
 	check('no bridge test stdout reported a fatal error',
