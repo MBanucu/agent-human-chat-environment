@@ -6,6 +6,11 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+	applySignal as applyMemorySignal,
+	type MemoryScore,
+	type MemorySignal
+} from './harness-scoring.ts';
 
 export const MEMORY_KINDS = ['fact', 'preference', 'rule', 'lesson', 'observation'] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
@@ -61,6 +66,7 @@ export type MemoryPatch = {
 	source?: string;
 	confidence?: number;
 	status?: MemoryStatus;
+	supersededBy?: string | null;
 };
 
 export type ListOptions = {
@@ -277,40 +283,41 @@ function rowToEntry(row: unknown): MemoryEntry {
 	};
 }
 
+export function parseMemorySnapshot(value: unknown): MemoryEntry | null {
+	if (typeof value !== 'string' || value === '') return null;
+	const parsed = JSON.parse(value) as unknown;
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		throw new Error('learning store snapshot is invalid');
+	}
+	const snapshot = parsed as Record<string, unknown>;
+	return {
+		id: rowString(snapshot, 'id'),
+		bankId: rowString(snapshot, 'bankId'),
+		kind: validateKind(rowString(snapshot, 'kind')),
+		text: rowString(snapshot, 'text'),
+		source: rowString(snapshot, 'source'),
+		idempotencyKey: rowNullableString(snapshot, 'idempotencyKey'),
+		confidence: rowNumber(snapshot, 'confidence'),
+		status: validateStatus(rowString(snapshot, 'status')),
+		validFrom: rowString(snapshot, 'validFrom'),
+		validUntil: rowNullableString(snapshot, 'validUntil'),
+		supersedes: rowNullableString(snapshot, 'supersedes'),
+		supersededBy: rowNullableString(snapshot, 'supersededBy'),
+		uses: rowNumber(snapshot, 'uses'),
+		wins: rowNumber(snapshot, 'wins'),
+		losses: rowNumber(snapshot, 'losses'),
+		lastUsedAt: rowNullableString(snapshot, 'lastUsedAt'),
+		createdBy: rowString(snapshot, 'createdBy'),
+		createdAt: rowString(snapshot, 'createdAt'),
+		updatedAt: rowString(snapshot, 'updatedAt')
+	};
+}
+
 function rowToAudit(row: unknown): MemoryAuditRow {
 	if (!row || typeof row !== 'object') {
 		throw new Error('learning store returned an invalid audit row');
 	}
 	const record = row as Record<string, unknown>;
-	const parseSnapshot = (value: unknown): MemoryEntry | null => {
-		if (typeof value !== 'string' || value === '') return null;
-		const parsed = JSON.parse(value) as unknown;
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-			throw new Error('learning store audit snapshot is invalid');
-		}
-		const snapshot = parsed as Record<string, unknown>;
-		return {
-			id: rowString(snapshot, 'id'),
-			bankId: rowString(snapshot, 'bankId'),
-			kind: validateKind(rowString(snapshot, 'kind')),
-			text: rowString(snapshot, 'text'),
-			source: rowString(snapshot, 'source'),
-			idempotencyKey: rowNullableString(snapshot, 'idempotencyKey'),
-			confidence: rowNumber(snapshot, 'confidence'),
-			status: validateStatus(rowString(snapshot, 'status')),
-			validFrom: rowString(snapshot, 'validFrom'),
-			validUntil: rowNullableString(snapshot, 'validUntil'),
-			supersedes: rowNullableString(snapshot, 'supersedes'),
-			supersededBy: rowNullableString(snapshot, 'supersededBy'),
-			uses: rowNumber(snapshot, 'uses'),
-			wins: rowNumber(snapshot, 'wins'),
-			losses: rowNumber(snapshot, 'losses'),
-			lastUsedAt: rowNullableString(snapshot, 'lastUsedAt'),
-			createdBy: rowString(snapshot, 'createdBy'),
-			createdAt: rowString(snapshot, 'createdAt'),
-			updatedAt: rowString(snapshot, 'updatedAt')
-		};
-	};
 	const action = rowString(record, 'action');
 	if (action !== 'remember' && action !== 'update' && action !== 'forget') {
 		throw new Error('learning store returned an invalid audit action');
@@ -322,8 +329,8 @@ function rowToAudit(row: unknown): MemoryAuditRow {
 		action,
 		actor: rowString(record, 'actor'),
 		at: rowString(record, 'at'),
-		before: parseSnapshot(record['before_json']),
-		after: parseSnapshot(record['after_json'])
+		before: parseMemorySnapshot(record['before_json']),
+		after: parseMemorySnapshot(record['after_json'])
 	};
 }
 
@@ -463,12 +470,14 @@ export class LearningStore {
 		return row ? rowToEntry(row) : null;
 	}
 
-	private writeAudit(
-		entry: MemoryEntry,
+	private writeAuditRecord(
+		entryId: string,
+		bankId: string,
 		action: 'remember' | 'update' | 'forget',
 		actor: string,
 		at: string,
-		before: MemoryEntry | null
+		before: MemoryEntry | null,
+		after: MemoryEntry | null
 	): void {
 		this.db
 			.prepare(
@@ -476,14 +485,24 @@ export class LearningStore {
 				 VALUES (?, ?, ?, ?, ?, ?, ?)`
 			)
 			.run(
-				entry.id,
-				entry.bankId,
+				entryId,
+				bankId,
 				action,
 				actor,
 				at,
 				before ? JSON.stringify(before) : null,
-				JSON.stringify(entry)
+				after ? JSON.stringify(after) : null
 			);
+	}
+
+	private writeAudit(
+		entry: MemoryEntry,
+		action: 'remember' | 'update' | 'forget',
+		actor: string,
+		at: string,
+		before: MemoryEntry | null
+	): void {
+		this.writeAuditRecord(entry.id, entry.bankId, action, actor, at, before, entry);
 	}
 
 	remember(agent: string, input: RememberInput): MemoryEntry {
@@ -595,6 +614,15 @@ export class LearningStore {
 		return this.getRow(bankId, validateEntryId(id));
 	}
 
+	findByIdempotencyKey(agent: string, idempotencyKey: string): MemoryEntry | null {
+		const bankId = privateBankId(agent);
+		const key = validateIdempotencyKey(idempotencyKey);
+		const row = this.db
+			.prepare('SELECT * FROM memory_entries WHERE bank_id = ? AND idempotency_key = ?')
+			.get(bankId, key);
+		return row ? rowToEntry(row) : null;
+	}
+
 	list(agent: string, options: ListOptions = {}): MemoryEntry[] {
 		const bankId = privateBankId(agent);
 		const limit = validateLimit(options.limit ?? 50, 200);
@@ -635,6 +663,9 @@ export class LearningStore {
 		if (patch.source !== undefined) next.source = validateSource(patch.source);
 		if (patch.confidence !== undefined) next.confidence = validateConfidence(patch.confidence);
 		if (patch.status !== undefined) next.status = validateStatus(patch.status);
+		if (patch.supersededBy !== undefined) {
+			next.supersededBy = patch.supersededBy === null ? null : validateEntryId(patch.supersededBy);
+		}
 
 		return this.transaction(() => {
 			const before = this.getRow(bankId, entryId);
@@ -650,7 +681,7 @@ export class LearningStore {
 			this.db
 				.prepare(
 					`UPDATE memory_entries
-					 SET kind = ?, text = ?, source = ?, confidence = ?, status = ?, valid_until = ?, updated_at = ?
+					 SET kind = ?, text = ?, source = ?, confidence = ?, status = ?, valid_until = ?, superseded_by = ?, updated_at = ?
 					 WHERE id = ? AND bank_id = ?`
 				)
 				.run(
@@ -660,6 +691,7 @@ export class LearningStore {
 					updated.confidence,
 					updated.status,
 					updated.validUntil,
+					updated.supersededBy,
 					updated.updatedAt,
 					updated.id,
 					updated.bankId
@@ -697,6 +729,157 @@ export class LearningStore {
 			this.db.prepare('DELETE FROM memory_fts WHERE id = ?').run(updated.id);
 			this.writeAudit(updated, 'forget', bankAgent, at, before);
 			return updated;
+		});
+	}
+
+	applySignal(
+		agent: string,
+		id: string,
+		signal: MemorySignal,
+		options: { actor?: string; nowMs?: number } = {}
+	): MemoryEntry {
+		const bankAgent = validateAgent(agent);
+		const bankId = privateBankId(bankAgent);
+		const entryId = validateEntryId(id);
+		if (signal !== 'win' && signal !== 'loss' && signal !== 'correction' && signal !== 'supersede') {
+			throw new StoreValidationError('signal must be win, loss, correction or supersede');
+		}
+		const actor = options.actor ?? 'maintainer';
+		const nowMs = options.nowMs ?? Date.now();
+		const at = new Date(nowMs).toISOString();
+		return this.transaction(() => {
+			const before = this.getRow(bankId, entryId);
+			if (!before) throw new StoreNotFoundError(`memory not found in agent bank: ${entryId}`);
+			if (before.status !== 'active' && before.status !== 'superseded' && before.status !== 'retired') {
+				throw new StoreValidationError('signals apply only to active, superseded or retired memories');
+			}
+			const createdAt = Date.parse(before.createdAt);
+			const lastUsedAt = before.lastUsedAt === null ? null : Date.parse(before.lastUsedAt);
+			if (!Number.isFinite(createdAt) || (lastUsedAt !== null && !Number.isFinite(lastUsedAt))) {
+				throw new Error('memory score has an invalid timestamp');
+			}
+			const score: MemoryScore = {
+				confidence: before.confidence,
+				status: before.status,
+				uses: before.uses,
+				wins: before.wins,
+				losses: before.losses,
+				createdAt,
+				lastUsedAt
+			};
+			const next = applyMemorySignal(score, signal, nowMs);
+			const updated: MemoryEntry = {
+				...before,
+				confidence: next.confidence,
+				status: next.status,
+				validUntil: next.status === 'active' ? null : (before.validUntil ?? at),
+				uses: next.uses,
+				wins: next.wins,
+				losses: next.losses,
+				lastUsedAt: next.lastUsedAt === null ? null : new Date(next.lastUsedAt).toISOString(),
+				updatedAt: at
+			};
+			this.db
+				.prepare(
+					`UPDATE memory_entries
+					 SET confidence = ?, status = ?, valid_until = ?, uses = ?, wins = ?, losses = ?,
+					     last_used_at = ?, updated_at = ?
+					 WHERE id = ? AND bank_id = ?`
+				)
+				.run(
+					updated.confidence,
+					updated.status,
+					updated.validUntil,
+					updated.uses,
+					updated.wins,
+					updated.losses,
+					updated.lastUsedAt,
+					updated.updatedAt,
+					updated.id,
+					updated.bankId
+				);
+			this.writeAudit(updated, 'update', actor, at, before);
+			return updated;
+		});
+	}
+
+	// Restore one memory entry to a saved snapshot (used by maintainer rollback).
+	// A null snapshot removes an entry that did not exist before the audited change.
+	restoreEntrySnapshot(
+		agent: string,
+		id: string,
+		snapshot: MemoryEntry | null,
+		options: { actor?: string; nowMs?: number } = {}
+	): MemoryEntry | null {
+		const bankAgent = validateAgent(agent);
+		const bankId = privateBankId(bankAgent);
+		const entryId = validateEntryId(id);
+		const actor = options.actor ?? 'maintainer';
+		const at = new Date(options.nowMs ?? Date.now()).toISOString();
+		if (snapshot !== null && (snapshot.id !== entryId || snapshot.bankId !== bankId)) {
+			throw new StoreValidationError('restore snapshot does not match the target entry');
+		}
+		return this.transaction(() => {
+			const current = this.getRow(bankId, entryId);
+			if (snapshot === null) {
+				if (!current) return null;
+				this.db.prepare('DELETE FROM memory_fts WHERE id = ?').run(entryId);
+				this.db.prepare('DELETE FROM memory_entries WHERE id = ? AND bank_id = ?').run(entryId, bankId);
+				this.writeAuditRecord(entryId, bankId, 'forget', actor, at, current, null);
+				return null;
+			}
+			const restored: MemoryEntry = {
+				...snapshot,
+				kind: validateKind(snapshot.kind),
+				status: validateStatus(snapshot.status),
+				text: validateText(snapshot.text),
+				source: validateSource(snapshot.source),
+				confidence: validateConfidence(snapshot.confidence),
+				updatedAt: at
+			};
+			this.db
+				.prepare(
+					`UPDATE memory_entries
+					 SET kind = ?, text = ?, source = ?, idempotency_key = ?, confidence = ?, status = ?,
+					     valid_from = ?, valid_until = ?, supersedes = ?, superseded_by = ?, uses = ?, wins = ?,
+					     losses = ?, last_used_at = ?, created_by = ?, created_at = ?, updated_at = ?
+					 WHERE id = ? AND bank_id = ?`
+				)
+				.run(
+					restored.kind,
+					restored.text,
+					restored.source,
+					restored.idempotencyKey,
+					restored.confidence,
+					restored.status,
+					restored.validFrom,
+					restored.validUntil,
+					restored.supersedes,
+					restored.supersededBy,
+					restored.uses,
+					restored.wins,
+					restored.losses,
+					restored.lastUsedAt,
+					restored.createdBy,
+					restored.createdAt,
+					restored.updatedAt,
+					restored.id,
+					restored.bankId
+				);
+			this.db.prepare('DELETE FROM memory_fts WHERE id = ?').run(entryId);
+			this.db
+				.prepare('INSERT INTO memory_fts (id, bank_id, text, source) VALUES (?, ?, ?, ?)')
+				.run(restored.id, restored.bankId, restored.text, restored.source);
+			this.writeAuditRecord(
+				entryId,
+				bankId,
+				current ? 'update' : 'remember',
+				actor,
+				at,
+				current,
+				restored
+			);
+			return restored;
 		});
 	}
 
