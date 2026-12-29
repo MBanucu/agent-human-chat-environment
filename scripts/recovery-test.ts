@@ -15,6 +15,7 @@ import {
 	parseRecoveryAgents,
 	recoveryBackoffMs,
 	resolveRecoveryDir,
+	resolveRecoveryModel,
 	signalIsStale,
 	type HerdrRecoveryAgent,
 	type RecoveryFreshSession,
@@ -30,6 +31,13 @@ function check(name: string, ok: boolean, detail = ''): void {
 	console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
 	if (!ok) failed = true;
 }
+
+// Offline catalog rows: catalog key, compiled id (session-log model) and display name.
+const MODEL_OPTIONS = [
+	{ key: 'm-9a7e098cc1', handle: 'fbm1.solar', name: 'Solar Pro 4' },
+	{ key: 'm-8db1ccbba6', handle: 'fbm1.flash', name: 'DeepSeek V4.1 Flash' },
+	{ key: 'm-61c26317cc', handle: 'fbm1.efficient', name: 'DeepSeek V4.1 Flash Efficient' }
+];
 
 function signal(overrides: Partial<RecoverySignal> = {}): RecoverySignal {
 	return {
@@ -199,6 +207,7 @@ function createHost(state: HostState): RecoveryHost {
 				}
 			);
 		},
+		resolveModel: async (model) => resolveRecoveryModel(model, MODEL_OPTIONS),
 		verifyIdentity: async (name) => ({
 			ok: state.identityOk && name === 'freebuff-1',
 			detail: state.identityOk ? '@freebuff-1' : 'token belongs to @other'
@@ -300,6 +309,26 @@ try {
 		parsedAgents?.[0]?.workspaceId === 'wK' && parsedAgents?.[0]?.cwd === '/w'
 	);
 	check('footer parses the displayed model', parseFooterModel(' DeepSeek V4 • High · /model to change') === 'DeepSeek V4');
+	const keyChoice = resolveRecoveryModel('m-61c26317cc', MODEL_OPTIONS);
+	check(
+		'a catalog key launches by display name and accepts key, compiled id and name',
+		keyChoice.launch === 'DeepSeek V4.1 Flash Efficient' &&
+			['m-61c26317cc', 'fbm1.efficient', 'DeepSeek V4.1 Flash Efficient'].every((value) =>
+				keyChoice.accepted.includes(value)
+		)
+	);
+	check(
+		'a display name or compiled id resolves to the same launch value',
+		resolveRecoveryModel('DeepSeek V4.1 Flash Efficient', MODEL_OPTIONS).launch === keyChoice.launch &&
+			resolveRecoveryModel('fbm1.efficient', MODEL_OPTIONS).launch === keyChoice.launch
+	);
+	const unknownChoice = resolveRecoveryModel('custom-model', MODEL_OPTIONS);
+	check(
+		'an unknown model passes through unchanged',
+		unknownChoice.launch === 'custom-model' &&
+			unknownChoice.accepted.length === 1 &&
+			unknownChoice.accepted[0] === 'custom-model'
+	);
 	check(
 		'recovery directory precedence is shared by bridge and plugin',
 		resolveRecoveryDir(
@@ -416,6 +445,7 @@ try {
 		{ name: 'wrong workspace', setup: (h) => { h.freshWorkspace = 'other'; }, expected: 'preserved workspace' },
 		{ name: 'missing footer', setup: (h) => { h.footer = 'no footer'; }, expected: 'footer' },
 		{ name: 'model mismatch', setup: (h) => { h.freshModelOverride = 'm-other'; }, expected: 'model' },
+		{ name: 'compiled-id mismatch', setup: (h) => { h.freshModelOverride = 'fbm1.other'; }, expected: 'model' },
 		{ name: 'run count too high', setup: (h) => { h.freshRuns = 2; }, expected: 'run count' },
 		{ name: 'identity mismatch', setup: (h) => { h.identityOk = false; }, expected: 'whoami' }
 	];
@@ -671,6 +701,9 @@ try {
 		try {
 			const state = createState([pending(2)]);
 			state.footer = ' Solar Pro 4 • High · /model to change · Chat: New chat';
+			// The signal carries the chat catalog key; the fresh session log records
+			// the compiled id the CLI accepts for the same model.
+			state.freshModelOverride = 'fbm1.solar';
 			writeSignal(caseDir, signal({ model: 'm-9a7e098cc1' }));
 			const manager = managerFor(state, caseDir, { maxSignalAgeMs: 6000 });
 			await manager.poll();
@@ -678,10 +711,10 @@ try {
 			const started = state.calls.some(
 				(entry) =>
 					entry.args.join(' ') ===
-					'agent start freebuff-1 --kind freebuff --pane pane-1 --timeout 120000 -- --model m-9a7e098cc1'
+					'agent start freebuff-1 --kind freebuff --pane pane-1 --timeout 120000 -- --model Solar Pro 4'
 			);
 			check(
-				'a catalog-key model matches the exact session log while the footer shows its display name',
+				'a catalog-key signal launches by display name and matches the compiled id in the fresh session log',
 				started && state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
 				JSON.stringify({ logs: state.logs, calls: state.calls.map((entry) => entry.args.join(' ')) })
 			);

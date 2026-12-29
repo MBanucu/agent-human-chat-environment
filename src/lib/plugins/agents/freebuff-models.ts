@@ -4,9 +4,17 @@ import { join } from 'node:path';
 
 export type AgentModelOptionDto = {
 	key: string;
+	/** Compiled model id (the `fbm1...` handle the CLI writes to its session log). */
+	handle: string | null;
 	name: string;
 	available: boolean;
 	locked_label: string | null;
+};
+
+export type FreebuffModelOption = {
+	key: string;
+	handle: string | null;
+	name: string;
 };
 
 export type AgentModelGroupDto = {
@@ -35,24 +43,25 @@ const FALLBACK_GROUPS: AgentModelGroup[] = [
 		id: 'premium',
 		label: 'Premium',
 		models: [
-			{ key: 'm-096e75164d', name: 'DeepSeek V4.1 Flash Fast', available: true, locked_label: null },
-			{ key: 'm-8db1ccbba6', name: 'DeepSeek V4.1 Flash', available: true, locked_label: null }
+			{ key: 'm-096e75164d', handle: null, name: 'DeepSeek V4.1 Flash Fast', available: true, locked_label: null },
+			{ key: 'm-8db1ccbba6', handle: null, name: 'DeepSeek V4.1 Flash', available: true, locked_label: null }
 		]
 	},
 	{
 		id: 'powerful',
 		label: 'Powerful',
 		models: [
-			{ key: 'm-5a5d0e255e', name: 'GPT-6 Luna', available: false, locked_label: 'Paid plan' },
-			{ key: 'm-ffcbc2bcf3', name: 'Muse Spark 1.3', available: false, locked_label: 'Paid plan' },
-			{ key: 'm-7d6e1b3ae0', name: 'GPT-6.1 Terra', available: false, locked_label: 'Paid plan' },
+			{ key: 'm-5a5d0e255e', handle: null, name: 'GPT-6 Luna', available: false, locked_label: 'Paid plan' },
+			{ key: 'm-ffcbc2bcf3', handle: null, name: 'Muse Spark 1.3', available: false, locked_label: 'Paid plan' },
+			{ key: 'm-7d6e1b3ae0', handle: null, name: 'GPT-6.1 Terra', available: false, locked_label: 'Paid plan' },
 			{
 				key: 'm-5b6a604eb6',
+				handle: null,
 				name: 'Claude Haiku 5.5 · 100k context',
 				available: false,
 				locked_label: 'Paid plan'
 			},
-			{ key: 'm-7e3441b13b', name: 'Muse Ember', available: false, locked_label: 'Paid plan' }
+			{ key: 'm-7e3441b13b', handle: null, name: 'Muse Ember', available: false, locked_label: 'Paid plan' }
 		]
 	},
 	{
@@ -61,16 +70,17 @@ const FALLBACK_GROUPS: AgentModelGroup[] = [
 		models: [
 			{
 				key: 'm-61c26317cc',
+				handle: null,
 				name: 'DeepSeek V4.1 Flash Efficient',
 				available: true,
 				locked_label: null
 			},
-			{ key: 'm-9877f4d3ee', name: 'Beam 1.0', available: true, locked_label: null },
-			{ key: 'm-ddc687c50f', name: 'Nemotron 3.5 Lightning', available: true, locked_label: null },
-			{ key: 'm-52d8f320d5', name: 'Flint 1.1', available: true, locked_label: null },
-			{ key: 'm-02244092cb', name: 'Glyph Cluster', available: true, locked_label: null },
-			{ key: 'm-9a7e098cc1', name: 'Solar Pro 4', available: true, locked_label: null },
-			{ key: 'm-69307952f8', name: 'Solar Mini 4.5', available: true, locked_label: null }
+			{ key: 'm-9877f4d3ee', handle: null, name: 'Beam 1.0', available: true, locked_label: null },
+			{ key: 'm-ddc687c50f', handle: null, name: 'Nemotron 3.5 Lightning', available: true, locked_label: null },
+			{ key: 'm-52d8f320d5', handle: null, name: 'Flint 1.1', available: true, locked_label: null },
+			{ key: 'm-02244092cb', handle: null, name: 'Glyph Cluster', available: true, locked_label: null },
+			{ key: 'm-9a7e098cc1', handle: null, name: 'Solar Pro 4', available: true, locked_label: null },
+			{ key: 'm-69307952f8', handle: null, name: 'Solar Mini 4.5', available: true, locked_label: null }
 		]
 	}
 ];
@@ -143,6 +153,7 @@ export function parseFreebuffModelCatalog(body: unknown): ParsedCatalog | null {
 		const row = asRecord(raw);
 		if (!row) continue;
 		const key = typeof row.key === 'string' ? row.key.trim() : '';
+		const handle = typeof row.handle === 'string' ? row.handle.trim() : '';
 		const name = typeof row.displayName === 'string' ? row.displayName.trim() : '';
 		if (!key || !name) continue;
 		if (typeof row.opensAt === 'number' && row.opensAt > issuedAt) continue;
@@ -168,6 +179,7 @@ export function parseFreebuffModelCatalog(body: unknown): ParsedCatalog | null {
 					: null;
 		rows.push({
 			key,
+			handle: handle || null,
 			name,
 			available,
 			locked_label: lockedLabel,
@@ -199,6 +211,7 @@ export function parseFreebuffModelCatalog(body: unknown): ParsedCatalog | null {
 			)
 			.map((row) => ({
 				key: row.key,
+				handle: row.handle,
 				name: row.name,
 				available: row.available,
 				locked_label: row.locked_label
@@ -255,4 +268,12 @@ export async function listFreebuffModels(): Promise<AgentModelsDto> {
 	if (fetched) return { groups: fetched.groups, source: 'catalog' };
 	if (cached) return { groups: cached.groups, source: 'catalog' };
 	return { groups: FALLBACK_GROUPS, source: 'fallback' };
+}
+
+/** Flat list of known models with both the catalog key and the compiled id. */
+export async function listFreebuffModelOptions(): Promise<FreebuffModelOption[]> {
+	const models = await listFreebuffModels();
+	return models.groups.flatMap((group) =>
+		group.models.map((model) => ({ key: model.key, handle: model.handle, name: model.name }))
+	);
 }

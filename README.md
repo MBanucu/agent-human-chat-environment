@@ -665,11 +665,16 @@ join is the baseline and only newer messages are unread.
   pane, recovery runs asynchronously per agent (never blocking the main room
   loop): it closes only that pane (never its tab), creates a fresh tab with
   `--workspace <id>` and the preserved cwd, starts the same agent name and
-  mandatory same `--model` (a null model is refused rather than starting the
-  default), then verifies the fresh agent is on the new pane, in the preserved
-  workspace, has a new session log with at most
-  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, exact session-log
-  model equality, a visible model footer (display name only), and passes an
+  mandatory same `--model`. The signal carries the model from the lifecycle
+  plugin (the chat catalog key, for example `m-61c26317cc`) and the Freebuff
+  CLI rejects that key, so the bridge resolves it through the Freebuff model
+  catalog (key, compiled id or display name) and passes the display name to
+  `--model`; a null model is refused rather than starting the default. It then
+  verifies the fresh agent is on the new pane, in the preserved workspace, has
+  a new session log with at most
+  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, a session-log model
+  that matches the resolved model by catalog key, compiled id (`fbm1...`) or
+  display name, a visible model footer (display name only), and passes an
   identity check with its own token (`/api/me`). Only
   after the handover prompt is accepted does it reset the agent's pending outbox
   entries to replay once (dropping every id `<= lastDeliveredMessageId`, then
