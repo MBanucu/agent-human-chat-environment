@@ -63,5 +63,11 @@ export default tseslint.config(
 		languageOptions: {
 			globals: { ...globals.node }
 		}
+	},
+	{
+		files: ['static/*.js'],
+		languageOptions: {
+			globals: { ...globals.serviceworker }
+		}
 	}
 );

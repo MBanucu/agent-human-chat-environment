@@ -870,6 +870,22 @@ textarea {
 	margin-right: 0.2rem;
 }
 
+.agent-state-notify {
+	margin-left: auto;
+	padding: 0.12rem 0.5rem;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: transparent;
+	color: var(--muted);
+	font-size: 0.65rem;
+	cursor: pointer;
+}
+
+.agent-state-notify.on {
+	color: var(--text);
+	border-color: var(--accent, currentColor);
+}
+
 .agent-state {
 	display: inline-flex;
 	align-items: center;

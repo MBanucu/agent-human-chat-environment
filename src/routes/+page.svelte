@@ -98,7 +98,12 @@
 	let pluginRevisions = $state<Record<string, number>>({});
 	let pluginLoadError = $state('');
 	let agentStates = $state<AgentStateEntry[]>([]);
+	let notifyAllIdle = $state(false);
+	let notifyPermission = $state<'unsupported' | 'default' | 'granted' | 'denied'>('unsupported');
 	let streamState = $state<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
+	const NOTIFY_ALL_IDLE_KEY = 'chat.notifyAllIdle';
+	let previousAgentStates: AgentStateEntry[] = [];
+	let notifyWorker: ServiceWorkerRegistration | null = null;
 	let transcriptEl = $state<HTMLDivElement | undefined>(undefined);
 	let eventSource: EventSource | null = null;
 	let atBottom = true;
@@ -137,12 +142,24 @@
 	$effect(() => {
 		const roomId = activeRoomId;
 		if (!roomId) return;
+		previousAgentStates = [];
 		void loadAgentStates(roomId);
-		const timer = setInterval(() => void loadAgentStates(roomId), 3000);
+		// The room event stream pushes agent-state changes at once; this slow
+		// poll only covers a missed stream event.
+		const timer = setInterval(() => void loadAgentStates(roomId), 30000);
 		return () => clearInterval(timer);
 	});
 
 	onMount(async () => {
+		notifyPermission = currentNotifyPermission();
+		let stored = false;
+		try {
+			stored = localStorage.getItem(NOTIFY_ALL_IDLE_KEY) === '1';
+		} catch {
+			// Storage blocked: treat the alert as off.
+		}
+		notifyAllIdle = stored && notifyPermission === 'granted';
+		if (stored) void prepareNotifyWorker();
 		await refreshSession();
 		loading = false;
 	});
@@ -169,9 +186,82 @@
 			if (!response.ok) return;
 			const data = (await response.json()) as { agents?: AgentStateEntry[] };
 			if (activeRoomId !== roomId) return;
-			agentStates = data.agents ?? [];
+			const next = data.agents ?? [];
+			notifyIfAllJustIdle(previousAgentStates, next);
+			previousAgentStates = next;
+			agentStates = next;
 		} catch {
-			// Keep the last shown state; the next poll retries.
+			// Keep the last shown state; the next update retries.
+		}
+	}
+
+	function currentNotifyPermission(): 'unsupported' | 'default' | 'granted' | 'denied' {
+		if (typeof Notification === 'undefined') return 'unsupported';
+		return Notification.permission;
+	}
+
+	async function prepareNotifyWorker(): Promise<void> {
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+		try {
+			notifyWorker = await navigator.serviceWorker.register('/idle-notify-sw.js');
+		} catch {
+			notifyWorker = null;
+		}
+	}
+
+	async function enableIdleNotifications(): Promise<void> {
+		if (typeof Notification === 'undefined') return;
+		let permission = Notification.permission;
+		if (permission === 'default') permission = await Notification.requestPermission();
+		notifyPermission = permission;
+		notifyAllIdle = permission === 'granted';
+		try {
+			localStorage.setItem(NOTIFY_ALL_IDLE_KEY, notifyAllIdle ? '1' : '0');
+		} catch {
+			// Preference stays in memory if storage is blocked.
+		}
+		if (notifyAllIdle) void prepareNotifyWorker();
+	}
+
+	function disableIdleNotifications(): void {
+		notifyAllIdle = false;
+		try {
+			localStorage.setItem(NOTIFY_ALL_IDLE_KEY, '0');
+		} catch {
+			// Preference stays in memory if storage is blocked.
+		}
+	}
+
+	// Fire one browser notification when the states change from "someone was
+	// working" to "all idle". The chat page loads states on each agent-state
+	// event from the room event stream, so this runs as soon as the last agent
+	// finishes, not on a fixed poll.
+	function notifyIfAllJustIdle(previous: AgentStateEntry[], next: AgentStateEntry[]): void {
+		if (!notifyAllIdle || previous.length === 0 || next.length === 0) return;
+		const wasWorking = previous.some((agent) => agent.state === 'working');
+		const wasAllIdle = previous.every((agent) => agent.state === 'idle');
+		const isAllIdle = next.every((agent) => agent.state === 'idle');
+		if (!wasWorking || wasAllIdle || !isAllIdle) return;
+		void showIdleNotification(next.length);
+	}
+
+	async function showIdleNotification(count: number): Promise<void> {
+		if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+		const title = 'All agents are idle';
+		const body = `All ${count} agents are idle.`;
+		try {
+			if (navigator.serviceWorker) {
+				const worker = notifyWorker ?? (await navigator.serviceWorker.ready);
+				await worker.showNotification(title, { body, tag: 'all-idle' });
+				return;
+			}
+		} catch {
+			// Fall back to the page constructor below.
+		}
+		try {
+			new Notification(title, { body, tag: 'all-idle' });
+		} catch {
+			// Some browsers allow notifications only through a service worker.
 		}
 	}
 
@@ -341,7 +431,10 @@
 			if (eventSource === source) {
 				streamState = 'live';
 				if (firstReady) firstReady = false;
-				else bumpAllPluginRevisions();
+				else {
+					bumpAllPluginRevisions();
+					void loadAgentStates(roomId);
+				}
 			}
 		});
 		source.addEventListener('message', (event) => {
@@ -371,6 +464,9 @@
 		});
 		source.addEventListener('plugins', () => {
 			void loadPlugins();
+		});
+		source.addEventListener('agent-state', () => {
+			void loadAgentStates(roomId);
 		});
 		source.onerror = () => {
 			if (eventSource === source) streamState = 'reconnecting';
@@ -792,6 +888,29 @@
 							{/if}
 						</span>
 					{/each}
+					{#if notifyPermission === 'granted'}
+						<button
+							type="button"
+							class="agent-state-notify {notifyAllIdle ? 'on' : ''}"
+							title={notifyAllIdle
+								? 'Browser notification is on for all-idle. Click to turn it off.'
+								: 'Send a browser notification when all agents are idle.'}
+							onclick={() => (notifyAllIdle ? disableIdleNotifications() : void enableIdleNotifications())}
+						>
+							{notifyAllIdle ? '🔔 All-idle alert on' : '🔔 Notify on all-idle'}
+						</button>
+					{:else if notifyPermission === 'default'}
+						<button
+							type="button"
+							class="agent-state-notify"
+							title="Send a browser notification when all agents are idle."
+							onclick={() => void enableIdleNotifications()}
+						>
+							🔔 Notify on all-idle
+						</button>
+					{:else if notifyPermission === 'denied'}
+						<span class="agent-state-notify muted">Notifications are blocked in the browser</span>
+					{/if}
 				</div>
 			{/if}
 
