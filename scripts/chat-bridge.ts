@@ -117,6 +117,15 @@ const IDLE_POLL_OPEN_WINDOW_MS = Number(
 	process.env.CHAT_BRIDGE_IDLE_POLL_OPEN_WINDOW_MS ?? 24 * 60 * 60 * 1000
 );
 const IDLE_POLL_ROOM_SLUG = process.env.CHAT_BRIDGE_IDLE_POLL_ROOM?.trim() || 'general';
+// Agents that participate in the room but are not managed by this bridge
+// (no herdr pane here). They are listed in the state file so the all-idle
+// check uses the full room roster; their working state comes from recent
+// message activity and their waiting/blocked state from explicit overrides.
+const EXTRA_AGENTS =
+	parseExplicitAgentNames(process.env.CHAT_BRIDGE_EXTRA_AGENTS ?? 'hermes,muse') ?? [];
+const EXTERNAL_AGENT_ACTIVE_MS = Number(
+	process.env.CHAT_BRIDGE_EXTERNAL_ACTIVE_MS ?? 120000
+);
 // Intermediate transcript blocks are batched per agent: the window starts at the
 // first queued block of a batch and is not extended by newer blocks.
 const INTERMEDIATE_BATCH_MS = (() => {
@@ -207,6 +216,7 @@ const agentLastActive = new Map<string, string>();
 const effectiveStates: Record<string, AgentStateRecord> = {};
 const roomActivity = new Map<string, { lastHumanMessageId: number; lastAgentMessageId: number }>();
 const lastIdlePollAt = new Map<string, number>();
+const lastAgentMessageAt = new Map<string, { at: number; roomSlug: string }>();
 const idleSinceByRoom = new Map<string, number | null>();
 let idlePollArmed = true;
 let rooms: Room[] = [];
@@ -1301,10 +1311,18 @@ async function pollRoom(room: Room): Promise<void> {
 	for (const message of messages) {
 		if (message.id <= (cursors.get(room.id) ?? 0)) continue;
 		const activity = roomActivity.get(room.id) ?? { lastHumanMessageId: 0, lastAgentMessageId: 0 };
-		if (message.author.kind === 'human') activity.lastHumanMessageId = message.id;
-		else activity.lastAgentMessageId = message.id;
+		const notice = isHermesAdapterNotice(message);
+		if (message.author.kind === 'human') {
+			activity.lastHumanMessageId = message.id;
+		} else {
+			const author = message.author.username.toLowerCase();
+			lastAgentMessageAt.set(author, { at: Date.now(), roomSlug: room.slug });
+			// Progress blocks and gateway notices are activity, not an answer.
+			const progress = message.body.trimStart().startsWith('[intermediate progress update');
+			if (!notice && !progress) activity.lastAgentMessageId = message.id;
+		}
 		roomActivity.set(room.id, activity);
-		if (isHermesAdapterNotice(message)) {
+		if (notice) {
 			log(
 				`ignored message ${message.id} in #${room.slug} from ${message.author.username}: Hermes gateway notice is not actionable`
 			);
@@ -1494,6 +1512,19 @@ function resumePendingAutoPosts(): void {
 	}
 }
 
+function roomRoster(): string[] {
+	const roster = [...agents];
+	for (const extra of EXTRA_AGENTS) {
+		if (!roster.includes(extra)) roster.push(extra);
+	}
+	return roster;
+}
+
+function externalWorkingTask(name: string): string | null {
+	const seen = lastAgentMessageAt.get(name.toLowerCase());
+	return seen ? `recent activity in #${seen.roomSlug}` : null;
+}
+
 function noteActivity(): void {
 	idlePollArmed = true;
 	idleSinceByRoom.clear();
@@ -1532,9 +1563,17 @@ function refreshAgentStates(now = Date.now()): void {
 	let changed = false;
 	let anyWorking = false;
 	const updatedAt = new Date(now).toISOString();
+	const roster = roomRoster();
 	const nextAgents: Record<string, AgentStateRecord> = {};
-	for (const name of agents) {
-		const working = agentIsWorking(name);
+	for (const name of roster) {
+		const managed = agents.includes(name);
+		let working: boolean;
+		if (managed) {
+			working = agentIsWorking(name);
+		} else {
+			const recent = lastAgentMessageAt.get(name.toLowerCase());
+			working = recent !== undefined && now - recent.at <= EXTERNAL_AGENT_ACTIVE_MS;
+		}
 		if (working) anyWorking = true;
 		const override = activeExplicitState(overrides, name, now);
 		const state: AgentActivityState = effectiveAgentState(working, override);
@@ -1547,7 +1586,9 @@ function refreshAgentStates(now = Date.now()): void {
 			state === 'waiting' || state === 'blocked'
 				? (override?.task ?? null)
 				: working
-					? workingTaskFor(name)
+					? managed
+						? workingTaskFor(name)
+						: externalWorkingTask(name)
 					: null;
 		const record: AgentStateRecord = {
 			state,
@@ -1570,7 +1611,7 @@ function refreshAgentStates(now = Date.now()): void {
 			changed = true;
 		}
 	}
-	if (Object.keys(existing.agents).length !== agents.length) changed = true;
+	if (Object.keys(existing.agents).length !== roster.length) changed = true;
 	for (const [name, record] of Object.entries(nextAgents)) effectiveStates[name] = record;
 	for (const name of Object.keys(effectiveStates)) {
 		if (!(name in nextAgents)) delete effectiveStates[name];
@@ -1591,7 +1632,8 @@ async function maybeCreateIdlePoll(room: Room): Promise<void> {
 	const activity = roomActivity.get(room.id);
 	const humanMessageUnanswered =
 		activity !== undefined && activity.lastHumanMessageId > activity.lastAgentMessageId;
-	const idleReady = allAgentsIdle(effectiveStates, agents);
+	const roster = roomRoster();
+	const idleReady = allAgentsIdle(effectiveStates, roster);
 	const idleSince = idleSinceByRoom.get(room.id) ?? null;
 	const lastPollAt = lastIdlePollAt.get(room.id) ?? null;
 	const thresholdReached =
@@ -1608,7 +1650,7 @@ async function maybeCreateIdlePoll(room: Room): Promise<void> {
 				`/api/rooms/${room.id}/plugins/polls`,
 				{ token: watcherToken }
 			);
-			openPoll = isPollOpen(data.polls ?? [], agents.length, now, IDLE_POLL_OPEN_WINDOW_MS);
+			openPoll = isPollOpen(data.polls ?? [], roster.length, now, IDLE_POLL_OPEN_WINDOW_MS);
 		} catch (error: unknown) {
 			openPoll = true;
 			log(`idle poll check for #${room.slug} failed: ${errorMessage(error)}`);

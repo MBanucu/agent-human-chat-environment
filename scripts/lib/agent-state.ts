@@ -45,6 +45,8 @@ export const IDLE_POLL_OPTIONS = [
 export function resolveAgentStateFile(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
 	const explicit = env.CHAT_AGENT_STATE?.trim();
 	if (explicit) return explicit;
+	const bridgeState = env.CHAT_BRIDGE_STATE?.trim();
+	if (bridgeState) return join(dirname(bridgeState), 'agent-state.json');
 	return join(home, '.local', 'share', 'agent-human-chat-environment', 'agent-state.json');
 }
 
@@ -278,7 +280,9 @@ export function formatStateTable(file: AgentStateFile, agents: string[]): string
 			continue;
 		}
 		const task = record.task ? ` — ${record.task}` : '';
-		lines.push(`@${name}: ${record.state}${task} (updated ${record.updated_at})`);
+		const selfReported =
+			record.state === 'waiting' || record.state === 'blocked' ? ' (self-reported)' : '';
+		lines.push(`@${name}: ${record.state}${selfReported}${task} (updated ${record.updated_at})`);
 	}
 	return lines.join('\n');
 }

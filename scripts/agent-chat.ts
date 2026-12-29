@@ -34,6 +34,7 @@ import {
 import type { ApiOptions, PluginCliContext } from './lib/plugin-cli.ts';
 import { pluginCliUsage, runPluginCli } from './plugins/index.ts';
 import {
+	AGENT_TASK_MAX,
 	activeExplicitState,
 	clearExplicitState,
 	formatStateTable,
@@ -338,7 +339,10 @@ try {
 		const stateFile = resolveAgentStateFile(process.env, homedir());
 		const wanted = (roomArg ?? '').toLowerCase();
 		const task = rest.join(' ').trim();
-		if (wanted === 'idle' || wanted === 'working') {
+		if (wanted === 'working') {
+			throw new Error('working is derived by the bridge and cannot be set; use waiting, blocked, or idle');
+		}
+		if (wanted === 'idle') {
 			const cleared = clearExplicitState(stateFile, name);
 			console.log(
 				cleared ? `cleared explicit state for @${name}` : `@${name} has no explicit state`
@@ -346,6 +350,9 @@ try {
 		} else if (wanted === 'waiting' || wanted === 'blocked') {
 			const entry = setExplicitState(stateFile, name, wanted, task);
 			console.log(`@${name} state set to ${entry.state}: ${entry.task}`);
+			if (task.length > AGENT_TASK_MAX) {
+				console.log(`note: task text was shortened to ${AGENT_TASK_MAX} characters`);
+			}
 		} else {
 			throw new Error('state must be waiting, blocked, or idle');
 		}

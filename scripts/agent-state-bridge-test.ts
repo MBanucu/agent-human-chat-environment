@@ -14,8 +14,10 @@ import { loadAgentStates, setExplicitState } from './lib/agent-state.ts';
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const bridgePath = join(scriptDir, 'chat-bridge.ts');
 const fakeHerdrPath = join(scriptDir, 'fake-herdr.ts');
-const agentName = 'freebuff-1';
+const agentNames = ['freebuff-1', 'freebuff-2'];
+const agentName = agentNames[0]!;
 const agentToken = 'test-token-freebuff-1';
+const secondAgentToken = 'test-token-freebuff-2';
 
 let failed = false;
 function check(name: string, ok: boolean, detail = ''): void {
@@ -52,6 +54,7 @@ const room = {
 };
 let messages: StubMessage[] = [];
 let postedPolls: PostedPoll[] = [];
+let seededPolls: { total_votes: number; created_at: string }[] = [];
 let nextMessageId = 1;
 
 function addHumanMessage(body: string): StubMessage {
@@ -75,7 +78,7 @@ function sendJson(response: ServerResponse, status: number, body: unknown): void
 function handleRequest(request: IncomingMessage, response: ServerResponse): void {
 	const auth = request.headers.authorization ?? '';
 	const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
-	if (token !== agentToken) {
+	if (token !== agentToken && token !== secondAgentToken) {
 		sendJson(response, 401, { error: 'unauthorized' });
 		return;
 	}
@@ -109,7 +112,16 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 		}
 		sendJson(response, 200, {
 			room_id: room.id,
-			polls: postedPolls.map((poll, index) => ({
+			polls: [...seededPolls.map((poll, index) => ({
+				id: 100 + index,
+				room_id: room.id,
+				question: 'seeded poll',
+				options: [],
+				total_votes: poll.total_votes,
+				my_vote: null,
+				created_by: { id: 'a', username: 'hermes', display_name: 'Hermes', kind: 'agent' },
+				created_at: poll.created_at
+			})), ...postedPolls.map((poll, index) => ({
 				id: index + 1,
 				room_id: room.id,
 				question: poll.question,
@@ -118,7 +130,7 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 				my_vote: null,
 				created_by: { id: 'a', username: agentName, display_name: agentName, kind: 'agent' },
 				created_at: new Date(poll.at).toISOString()
-			}))
+			}))]
 		});
 		return;
 	}
@@ -157,6 +169,7 @@ function setupHarness(label: string, idlePollMs: number): Harness {
 	mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
 	mkdirSync(projectsDir, { recursive: true, mode: 0o700 });
 	writeFileSync(join(tokenDir, `${agentName}.token`), `${agentToken}\n`, { mode: 0o600 });
+	writeFileSync(join(tokenDir, `${agentNames[1]}.token`), `${secondAgentToken}\n`, { mode: 0o600 });
 	writeFileSync(herdrBin, `#!/bin/sh\nexec "${process.execPath}" "${fakeHerdrPath}" "$@"\n`, { mode: 0o755 });
 	chmodSync(herdrBin, 0o755);
 	writeFileSync(
@@ -164,9 +177,13 @@ function setupHarness(label: string, idlePollMs: number): Harness {
 		JSON.stringify({
 			nextTab: 2,
 			nextPane: 2,
-			tabs: { 'tab-1': { username: agentName, paneId: 'pane-1', cwd: workspaceDir } },
+			tabs: {
+				'tab-1': { username: agentName, paneId: 'pane-1', cwd: workspaceDir },
+				'tab-2': { username: agentNames[1], paneId: 'pane-2', cwd: workspaceDir }
+			},
 			agents: [
-				{ name: agentName, tabId: 'tab-1', paneId: 'pane-1', cwd: workspaceDir, status: 'idle' }
+				{ name: agentName, tabId: 'tab-1', paneId: 'pane-1', cwd: workspaceDir, status: 'idle' },
+				{ name: agentNames[1], tabId: 'tab-2', paneId: 'pane-2', cwd: workspaceDir, status: 'idle' }
 			]
 		}),
 		{ mode: 0o600 }
@@ -264,6 +281,12 @@ try {
 		}
 	}, 2000, 'idle state file');
 	check('bridge writes the agent state as idle', stateShown);
+	const allStates = loadAgentStates(harnessA.stateFile).agents;
+	check('state file includes the full four-agent room roster',
+		agentNames.every((name) => allStates[name]?.state === 'idle') &&
+			allStates.hermes?.state === 'idle' &&
+			allStates.muse?.state === 'idle',
+		JSON.stringify(Object.fromEntries(Object.entries(allStates).map(([name, record]) => [name, record.state]))));
 	await sleep(900);
 	check('the idle poll is not created a second time in the same idle episode', postedPolls.length === 1, `polls=${postedPolls.length}`);
 	setExplicitState(harnessA.stateFile, agentName, 'waiting', 'waiting for Michael');
@@ -285,16 +308,28 @@ try {
 	await sleep(200);
 	addHumanMessage('Please check this task');
 	const workingShown = await waitFor(() => {
-		const record = loadAgentStates(harnessB.stateFile).agents[agentName];
-		return record?.state === 'working';
+		const agents = loadAgentStates(harnessB.stateFile).agents;
+		return agentNames.every((name) => agents[name]?.state === 'working');
 	}, 3000, 'working state');
-	check('a routed message makes the agent state working', workingShown);
+	check('a routed message makes both managed agents working', workingShown);
 	await sleep(1600);
 	check('no idle poll is created while the agent is working', postedPolls.length === 0, `polls=${postedPolls.length}`);
 	const promptDelivered = await waitFor(() => {
 		return existsSync(harnessB.herdrLog) && readFileSync(harnessB.herdrLog, 'utf8').includes('agent prompt');
 	}, 2000, 'prompt delivered');
 	check('the routed message produced a herdr prompt', promptDelivered);
+	await stopBridge(children[children.length - 1]!);
+
+	// Scenario C: a poll with only 2 of 4 votes is still open, so no idle poll.
+	setupHarness('c', 400);
+	postedPolls = [];
+	messages = [];
+	nextMessageId = 1;
+	seededPolls = [{ total_votes: 2, created_at: new Date().toISOString() }];
+	await startBridge('scenario C');
+	await sleep(1400);
+	check('a poll with two of four votes blocks the idle poll', postedPolls.length === 0, `polls=${postedPolls.length}`);
+	seededPolls = [];
 	await stopBridge(children[children.length - 1]!);
 
 	check('no bridge test stdout reported a fatal error',

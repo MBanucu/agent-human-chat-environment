@@ -38,6 +38,8 @@ try {
 		resolveAgentStateFile({}, '/home/test') === '/home/test/.local/share/agent-human-chat-environment/agent-state.json');
 	check('state file env override is honored',
 		resolveAgentStateFile({ CHAT_AGENT_STATE: stateFile }, '/home/test') === stateFile);
+	check('state file follows CHAT_BRIDGE_STATE when CHAT_AGENT_STATE is unset',
+		resolveAgentStateFile({ CHAT_BRIDGE_STATE: '/tmp/x/bridge-state.json' }, '/home/test') === '/tmp/x/agent-state.json');
 	check('overrides file is a sibling of the state file',
 		resolveOverridesFile(stateFile) === join(root, 'agent-state-overrides.json'));
 
@@ -143,13 +145,18 @@ try {
 		CHAT_AGENT_STATE: stateFile
 	};
 	const stateOut = spawnSync(process.execPath, [cliPath, 'state', 'freebuff-27'], { env, encoding: 'utf8' });
-	check('CLI state prints the waiting override', stateOut.status === 0 && stateOut.stdout.includes('@freebuff-27: waiting — waiting for Michael'), stateOut.stdout || stateOut.stderr);
+	check('CLI state prints the waiting override as self-reported', stateOut.status === 0 && stateOut.stdout.includes('@freebuff-27: waiting (self-reported) — waiting for Michael'), stateOut.stdout || stateOut.stderr);
 	const setOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'blocked', 'board', 'is', 'down'], { env, encoding: 'utf8' });
 	check('CLI state-set stores blocked with task', setOut.status === 0 && setOut.stdout.includes('@freebuff-27 state set to blocked: board is down'), setOut.stdout || setOut.stderr);
 	const clearOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'idle'], { env, encoding: 'utf8' });
 	check('CLI state-set idle clears the override', clearOut.status === 0 && clearOut.stdout.includes('cleared explicit state'), clearOut.stdout || clearOut.stderr);
 	const badOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'sleeping', 'x'], { env, encoding: 'utf8' });
 	check('CLI state-set rejects an unknown state', badOut.status !== 0 && badOut.stderr.includes('state must be waiting, blocked, or idle'));
+	const workingOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'working'], { env, encoding: 'utf8' });
+	check('CLI state-set rejects working as derived', workingOut.status !== 0 && workingOut.stderr.includes('derived by the bridge'));
+	const longTask = 'x'.repeat(260);
+	const longOut = spawnSync(process.execPath, [cliPath, 'state-set', 'freebuff-27', 'blocked', longTask], { env, encoding: 'utf8' });
+	check('CLI state-set reports a shortened task', longOut.status === 0 && longOut.stdout.includes('shortened to 200 characters'), longOut.stdout || longOut.stderr);
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }
