@@ -63,7 +63,7 @@ function usage(): never {
 }
 
 function fail(msg: string): never {
-	console.error(`FAIL ${msg}`);
+	console.error(msg);
 	process.exit(1);
 }
 
