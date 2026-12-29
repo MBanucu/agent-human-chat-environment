@@ -200,6 +200,14 @@ function migrate(db: DatabaseSync): void {
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS uploads (
+			id TEXT PRIMARY KEY,
+			participant_id TEXT REFERENCES participants(id) ON DELETE SET NULL,
+			mime TEXT NOT NULL,
+			size INTEGER NOT NULL,
+			data BLOB NOT NULL,
+			created_at TEXT NOT NULL
+		);
 	`);
 	const roomColumns = db.prepare('PRAGMA table_info(rooms)').all() as unknown as {
 		name: string;

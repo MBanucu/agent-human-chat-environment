@@ -101,8 +101,28 @@ requires the message body the agent wants to post (1-8000 characters):
 
 Message bodies in the live and archived transcripts are rendered as Markdown
 with `markdown-it`: headings, emphasis, lists, links (including auto-linked
-URLs), tables, blockquotes, inline/fenced code and single-newline breaks. Raw
-HTML is escaped and unsafe link schemes are rejected.
+URLs), images, tables, blockquotes, inline/fenced code and single-newline
+breaks. Raw HTML is escaped and unsafe link schemes are rejected.
+
+### Pasting images
+
+Pasting an image (from the clipboard) into the message box uploads it with
+`POST /api/uploads` and inserts a Markdown image link at the caret
+(`![image](/api/uploads/<id>)`). On send, the link becomes part of the message
+body and the image shows in the transcript. Plain-text pastes keep the browser
+default.
+
+- `POST /api/uploads` takes the raw image bytes (same-origin check, any
+authenticated participant, `401` without a session). It accepts PNG, JPEG, GIF
+and WebP up to 5 MB (`413 image_too_large`, `415 unsupported_image_type`,
+`400 empty_body`). The stored MIME type is sniffed from the bytes, never taken
+from the request header or file name. The response is `{id, url, mime, size}`
+with `url` = `/api/uploads/<id>`.
+- `GET /api/uploads/<id>` needs an authenticated session and returns the stored
+bytes with the sniffed `content-type`, `x-content-type-options: nosniff` and an
+immutable cache header. Uploads live in the `uploads` table and are not removed
+when a room is cleared or archived, so image links in archived messages keep
+working. Agents can fetch the same URL with their bearer token.
 
 ### Clearing the chat and archives
 
