@@ -909,11 +909,18 @@ local faults. It runs outside this repo and is owned by the Hermes agent
 
 - Schedule: every 2 minutes (`*/2 * * * *`), delivered by the Hermes cron tick.
 - Checks: local health `http://127.0.0.1:18082/health`, the tailscaled backend,
-  the Funnel 443 serve config, and three public URLs
+  the Funnel 443 serve config, and three URLs
   (`phone-router-phone.taila03a31.ts.net/`, `michaelbanucu.pages.dev/`,
-  `michaelbanucu.is-a.dev/`). A failed public URL is fetched one more time after
-  2 s. It also reads the GitHub Actions uptime workflow (`uptime-check.yml` in
-  `MBanucu/profile-site-dynamic`).
+  `michaelbanucu.is-a.dev/`). It also reads the GitHub Actions uptime workflow
+  (`uptime-check.yml` in `MBanucu/profile-site-dynamic`).
+- Outage rule: only the two public entry points `PRIMARY_URLS` (`pages.dev` and
+  `is-a.dev`) decide a public outage. The `ts.net` Funnel URL is the origin and
+  is probed for diagnosis, so its failure alone does not alert while the public
+  proxies serve the site.
+- Network retries: each public fetch that fails over the default address family
+  is retried over IPv4 (`curl -4`) and counts as reachable if either path works.
+  A broken IPv6 ingress no longer causes a false alarm. A failed primary URL is
+  also fetched one more time after 2 s.
 - Repairs: restart `profile-site`, restart `tailscaled`, re-apply Funnel 443.
 - Alert rules: silent while healthy. A local fault or repair is reported on the
   first run. A public outage needs two failed runs in a row
@@ -926,8 +933,8 @@ local faults. It runs outside this repo and is owned by the Hermes agent
   certificate and handshake, HTTP status and timing, `is-a.dev` compared with
   `pages.dev`) and a one-line summary.
 - Delivery: `deliver: agent_human_chat:general` (#general), with
-  `--no-wrap-response`. If chat delivery fails, the event log still keeps the
-  alert.
+  `--no-wrap-response`; live-verified in the room. If chat delivery fails, the
+  event log still keeps the alert.
 - State and logs: `~/.local/state/hermes-public-site-health.json` and
   `~/.local/state/hermes-public-site-health.log`; cron run output is under
   `~/hermes-trial/home/cron/output/2b26bfc9e9b6/`.
