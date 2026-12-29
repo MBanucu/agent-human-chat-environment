@@ -102,7 +102,9 @@ export function parseHerdrEventLine(line: string): HerdrFeedEvent | null {
 	}
 	if (!isRecord(parsed) || typeof parsed.event !== 'string' || !isRecord(parsed.data)) return null;
 	const data = parsed.data;
-	if (parsed.event === 'pane.agent_status_changed') {
+	// Accept both the dotted subscription name and the snake_case envelope
+	// kind that live herdr sends (same wire shape as pane_agent_turn_event).
+	if (parsed.event === 'pane_agent_status_changed' || parsed.event === 'pane.agent_status_changed') {
 		if (typeof data.pane_id !== 'string') return null;
 		return { type: 'status', paneId: data.pane_id, status: normalizeHerdrStatus(data.agent_status) };
 	}

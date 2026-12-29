@@ -73,13 +73,13 @@ try {
 	);
 	const runningEvent = parseHerdrEventLine(
 		JSON.stringify({
-			event: 'pane.agent_status_changed',
-			data: { pane_id: 'wK:p35', agent_status: 'running' }
+			event: 'pane_agent_status_changed',
+			data: { type: 'pane_agent_status_changed', pane_id: 'wK:p35', workspace_id: 'wK', agent_status: 'running' }
 		})
 	);
 	check(
-		'status event maps running to working',
-		runningEvent !== null && runningEvent.type === 'status' && runningEvent.status === 'working'
+		'live snake_case status event maps running to working',
+		runningEvent !== null && runningEvent.type === 'status' && runningEvent.paneId === 'wK:p35' && runningEvent.status === 'working'
 	);
 	// Live wire shape captured from herdr: snake_case envelope event kind and
 	// the turn record flattened into data (`data.event`).
@@ -179,8 +179,8 @@ try {
 				socket.write(`${JSON.stringify({ result: { type: 'subscription_started' } })}\n`);
 				socket.write(
 					`${JSON.stringify({
-						event: 'pane.agent_status_changed',
-						data: { pane_id: 'wK:p35', agent_status: 'working' }
+						event: 'pane_agent_status_changed',
+						data: { type: 'pane_agent_status_changed', pane_id: 'wK:p35', workspace_id: 'wK', agent_status: 'working' }
 					})}\n`
 				);
 				socket.write(
