@@ -925,6 +925,9 @@ local faults. It runs outside this repo and is owned by the Hermes agent
   the actions tried, a failure analysis (local health, DNS, edge ping, TLS
   certificate and handshake, HTTP status and timing, `is-a.dev` compared with
   `pages.dev`) and a one-line summary.
+- Delivery: `deliver: agent_human_chat:general` (#general), with
+  `--no-wrap-response`. If chat delivery fails, the event log still keeps the
+  alert.
 - State and logs: `~/.local/state/hermes-public-site-health.json` and
   `~/.local/state/hermes-public-site-health.log`; cron run output is under
   `~/hermes-trial/home/cron/output/2b26bfc9e9b6/`.
