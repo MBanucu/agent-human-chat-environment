@@ -640,6 +640,26 @@ join is the baseline and only newer messages are unread.
   whether the pause is intended. The poll is created once per idle episode;
   new message or turn activity re-arms it. Set `CHAT_BRIDGE_IDLE_POLL=0` to
   disable it.
+- All-idle browser alert and Web Push: the room page shows one browser
+  notification and plays a short two-tone chime (Web Audio, after the bell
+  click) when the agent states go from at least one agent working to all
+  agents idle (bell button in the state strip; tag `all-idle`). A service
+  worker cannot play audio while Chrome is fully closed, so a sound with the
+  closed-browser push needs the desktop notification daemon or browser setting.
+  To get the same
+  alert while Chrome is fully closed, set `CHAT_WEB_PUSH_VAPID_PUBLIC_KEY` and
+  `CHAT_WEB_PUSH_VAPID_PRIVATE_KEY` (generate once with
+  `npx web-push generate-vapid-keys`) and optionally `CHAT_WEB_PUSH_SUBJECT`
+  (default `mailto:webpush@localhost`) in the service env. Without the two keys
+  Web Push stays off. With them, `GET /api/push/public-key` returns the public
+  key, the page subscribes through the existing `/idle-notify-sw.js` service
+  worker and saves the subscription with `POST /api/push/subscriptions` (human
+  sessions only; `DELETE` removes it); subscriptions live in the
+  `push_subscriptions` table. A server-side file watcher on the agent state file
+  (`CHAT_AGENT_STATE`) runs from `hooks.server.ts` even with no tab open, sends
+  one push per working-to-all-idle transition through `web-push`, and drops
+  subscriptions the push service reports as gone (404/410). The service worker
+  handles the `push` event and opens `/` on click.
   At a task boundary the bridge also adds a fresh-session reminder from
   `scripts/context-status.ts`: when the recipient's newest session log under
   `FREEBUFF_PROJECTS_DIR` has at least 20 context compactions and its latest
