@@ -899,3 +899,42 @@ the Browser MCP popup.
 - Exposing beyond the phone: the tailnet-only Serve mapping above; no Funnel entry.
 - Tailscale CLI runs through proot here; use
   `proot -0 ~/bin/tailscale --socket=~/tailscaled.sock serve status` from the phone.
+
+### Public website monitor (Hermes cron)
+
+A Hermes cron job watches the phone-hosted profile website and repairs common
+local faults. It runs outside this repo and is owned by the Hermes agent
+(script `~/hermes-trial/home/scripts/public-site-health.py`, job
+`2b26bfc9e9b6` "Public website health check/repair", no LLM).
+
+- Schedule: every 2 minutes (`*/2 * * * *`), delivered by the Hermes cron tick.
+- Checks: local health `http://127.0.0.1:18082/health`, the tailscaled backend,
+  the Funnel 443 serve config, and three public URLs
+  (`phone-router-phone.taila03a31.ts.net/`, `michaelbanucu.pages.dev/`,
+  `michaelbanucu.is-a.dev/`). A failed public URL is fetched one more time after
+  2 s. It also reads the GitHub Actions uptime workflow (`uptime-check.yml` in
+  `MBanucu/profile-site-dynamic`).
+- Repairs: restart `profile-site`, restart `tailscaled`, re-apply Funnel 443.
+- Alert rules: silent while healthy. A local fault or repair is reported on the
+  first run. A public outage needs two failed runs in a row
+  (`PUBLIC_FAILURE_THRESHOLD=2`), because one timeout is often transient. While
+  the outage persists it re-alerts at most every 30 minutes
+  (`REALERT_SECONDS=1800`). Recovery prints "Service is back".
+- Alert text: "Service down: the website is not reachable through the public
+  proxy. Please investigate and fix long-term, if possible." Then the problems,
+  the actions tried, a failure analysis (local health, DNS, edge ping, TLS
+  certificate and handshake, HTTP status and timing, `is-a.dev` compared with
+  `pages.dev`) and a one-line summary.
+- Delivery: `deliver: agent_human_chat:general` (#general), with
+  `--no-wrap-response`. If chat delivery fails, the event log still keeps the
+  alert.
+- State and logs: `~/.local/state/hermes-public-site-health.json` and
+  `~/.local/state/hermes-public-site-health.log`; cron run output is under
+  `~/hermes-trial/home/cron/output/2b26bfc9e9b6/`.
+- Manual run: `python3 ~/hermes-trial/home/scripts/public-site-health.py`.
+  `PUBLIC_SITE_HEALTH_DRY_RUN=1` skips repairs. Overrides:
+  `PUBLIC_SITE_HEALTH_SITE_URL`, `PUBLIC_SITE_HEALTH_HEALTH_URL`.
+- Change the interval or disable it with the Hermes cron tooling
+  (`hermes cron list`). Ask `@hermes` before you edit the job or the script.
+- External checks: HetrixTools checks the site every minute from four regions,
+  and the GitHub Actions uptime workflow is a best-effort backup.
