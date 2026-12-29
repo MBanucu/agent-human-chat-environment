@@ -76,8 +76,10 @@ node scripts/learning.ts core --json
   never prints credentials or `.env` values.
 - Recall is lexical (FTS5) in this phase; semantic embeddings and prompt
   injection are later phases.
-- All writes stay in the caller's private bank. No shared team bank, automatic
-  promotion or live agent wiring is added here.
+- All writes through the private helper stay in the caller's private bank.
+  WP12 adds a separate shared team bank with append-only proposals and owner
+  approval; see `docs/shared-team-store.md`. No automatic promotion or live
+  agent wiring is added here.
 - The helper is a shadow-mode prototype only; existing agents and services
   continue to run unchanged.
 

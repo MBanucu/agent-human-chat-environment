@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
 	MEMORY_KINDS,
+	SHARED_BANK_ID,
 	StoreNotFoundError,
 	redactSensitiveText,
 	validateAgent,
@@ -15,7 +16,9 @@ import {
 	type MemoryEntry,
 	type MemoryKind,
 	type MemoryPatch,
-	type MemoryStatus
+	type MemoryStatus,
+	type SharedDecision,
+	type SharedProposalInput
 } from './learning-store.ts';
 
 export type MemoryCitation = {
@@ -69,6 +72,29 @@ export type ForgetResult = {
 
 export type TraceResult = {
 	agent: string;
+	bankId: string;
+	id: string;
+	events: MemoryAuditRow[];
+};
+
+export type SharedProposalArgs = SharedProposalInput & {
+	agent: string;
+};
+
+export type SharedRecallResult = {
+	bankId: string;
+	query: string;
+	items: CitedMemory[];
+	citations: MemoryCitation[];
+};
+
+export type SharedDecisionResult = {
+	actor: string;
+	entry: MemoryEntry;
+	citation: MemoryCitation;
+};
+
+export type SharedTraceResult = {
 	bankId: string;
 	id: string;
 	events: MemoryAuditRow[];
@@ -219,5 +245,55 @@ export class LearningService {
 
 	core(memoryDir?: string): HermesCoreResult {
 		return readHermesCore(memoryDir);
+	}
+
+	proposeShared(args: SharedProposalArgs): {
+		agent: string;
+		bankId: string;
+		entry: MemoryEntry;
+		citation: MemoryCitation;
+	} {
+		const agent = validateAgent(args.agent);
+		const entry = this.store.proposeShared(agent, {
+			kind: args.kind,
+			text: args.text,
+			source: args.source,
+			confidence: args.confidence,
+			idempotencyKey: args.idempotencyKey,
+			supersedes: args.supersedes
+		});
+		return { agent, bankId: SHARED_BANK_ID, entry, citation: citationOf(entry) };
+	}
+
+	recallShared(query: string, options: RecallOptions = {}): SharedRecallResult {
+		const items = this.store.recallShared(query, options).map(cite);
+		return {
+			bankId: SHARED_BANK_ID,
+			query: redactSensitiveText(query.trim()),
+			items,
+			citations: items.map((item) => item.citation)
+		};
+	}
+
+	listShared(options: ListOptions = {}): { bankId: string; items: CitedMemory[] } {
+		const items = this.store.listShared(options).map(cite);
+		return { bankId: SHARED_BANK_ID, items };
+	}
+
+	getShared(id: string): CitedMemory {
+		const entry = this.store.getShared(id);
+		if (!entry) throw new StoreNotFoundError(`shared memory not found: ${id}`);
+		return cite(entry);
+	}
+
+	decideShared(actor: string, id: string, decision: SharedDecision): SharedDecisionResult {
+		const owner = validateAgent(actor);
+		const entry = this.store.decideShared(owner, id, decision);
+		return { actor: owner, entry, citation: citationOf(entry) };
+	}
+
+	traceShared(id: string): SharedTraceResult {
+		const events = this.store.traceShared(id);
+		return { bankId: SHARED_BANK_ID, id, events };
 	}
 }

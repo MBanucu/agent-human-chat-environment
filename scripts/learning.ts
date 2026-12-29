@@ -11,11 +11,13 @@ import {
 	LearningStore,
 	MEMORY_KINDS,
 	StoreNotFoundError,
+	StorePermissionError,
 	StoreValidationError,
 	type ListOptions,
 	type MemoryKind,
 	type MemoryPatch,
-	type MemoryStatus
+	type MemoryStatus,
+	type SharedDecision
 } from './lib/learning-store.ts';
 
 class UsageError extends Error {}
@@ -32,7 +34,10 @@ const VALUE_FLAGS = new Set([
 	'idempotency-key',
 	'id',
 	'query',
-	'limit'
+	'limit',
+	'actor',
+	'decision',
+	'supersedes'
 ]);
 
 const ALLOWED_FLAGS: Record<string, Set<string>> = {
@@ -45,6 +50,12 @@ const ALLOWED_FLAGS: Record<string, Set<string>> = {
 	update: new Set(['agent', 'id', 'text', 'kind', 'source', 'confidence', 'status']),
 	forget: new Set(['agent', 'id']),
 	trace: new Set(['agent', 'id']),
+	'propose-shared': new Set(['agent', 'kind', 'text', 'source', 'confidence', 'idempotency-key', 'supersedes']),
+	'recall-shared': new Set(['query', 'limit', 'kind']),
+	'list-shared': new Set(['status', 'kind', 'limit']),
+	'get-shared': new Set(['id']),
+	'trace-shared': new Set(['id']),
+	'decide-shared': new Set(['actor', 'id', 'decision']),
 	status: new Set(['agent']),
 	core: new Set()
 };
@@ -64,6 +75,12 @@ function printUsage(stream: typeof stdout | typeof stderr): void {
 		'  learning.ts trace --agent A --id ID',
 		'  learning.ts status [--agent A]',
 		'  learning.ts core',
+		'  learning.ts propose-shared --agent A --kind KIND --text TEXT --source SOURCE [--confidence N] [--idempotency-key KEY] [--supersedes ID]',
+		'  learning.ts recall-shared QUERY [--limit N] [--kind KIND]',
+		'  learning.ts list-shared [--status STATUS|all] [--kind KIND] [--limit N]',
+		'  learning.ts get-shared --id ID',
+		'  learning.ts trace-shared --id ID',
+		'  learning.ts decide-shared --actor OWNER --id ID --decision approve|reject|retire',
 		'',
 		'Kinds: ' + MEMORY_KINDS.join(', '),
 		'Statuses: candidate, active, superseded, retired, rejected',
@@ -189,6 +206,15 @@ function formatRecall(result: ReturnType<LearningService['recall']>): string {
 	return lines.join('\n') + '\n';
 }
 
+function formatSharedRecall(result: ReturnType<LearningService['recallShared']>): string {
+	if (result.items.length === 0) {
+		return `Shared bank (${result.bankId}): no cited shared memories match "${result.query}".\n`;
+	}
+	const lines = [`Shared bank (${result.bankId}): ${result.items.length} active shared memories for "${result.query}"`];
+	for (const item of result.items) lines.push(`- ${entryText(item)}`);
+	return lines.join('\n') + '\n';
+}
+
 function formatReflect(result: ReturnType<LearningService['reflect']>): string {
 	if (result.groups.length === 0) {
 		return `Reflection for agent ${result.agent}: no cited memories match "${result.query}".\n`;
@@ -211,7 +237,7 @@ function formatEntryResult(result: { agent: string; citation: MemoryCitation; en
 	return `agent ${result.agent}: ${citationText(result.citation)}\n  ${result.entry.text}\n`;
 }
 
-function formatTrace(result: ReturnType<LearningService['trace']>): string {
+function formatTrace(result: { id: string; bankId: string; events: ReturnType<LearningService['trace']>['events'] }): string {
 	const lines = [`Memory [${result.id}] in ${result.bankId}`];
 	if (result.events.length === 0) lines.push('No audit events.');
 	for (const event of result.events) {
@@ -377,6 +403,103 @@ function runCommand(command: string, flags: FlagMap, positionals: string[], json
 			output(result, json, () => formatEntryResult(result));
 			return;
 		}
+		case 'propose-shared': {
+			const agent = stringFlag(flags, 'agent')!;
+			const kind = stringFlag(flags, 'kind')! as MemoryKind;
+			const source = stringFlag(flags, 'source')!;
+			const positionalText = positionals.join(' ');
+			const flagText = stringFlag(flags, 'text', false);
+			if (flagText !== undefined && positionalText) {
+				throw new UsageError('propose-shared accepts text either with --text or positionally, not both');
+			}
+			const text = flagText ?? positionalText;
+			if (!text.trim()) throw new UsageError('--text is required');
+			const service = new LearningService(new LearningStore());
+			const result = service.proposeShared({
+				agent,
+				kind,
+				text,
+				source,
+				confidence: optionalNumberFlag(flags, 'confidence'),
+				idempotencyKey: stringFlag(flags, 'idempotency-key', false),
+				supersedes: stringFlag(flags, 'supersedes', false)
+			});
+			service.store.close();
+			output(result, json, () => {
+				const lines = [
+					`shared proposal ${citationText(result.citation)} by ${result.agent}`,
+					entryText(result.entry),
+					'Status candidate: owner approval is required before shared recall returns it.'
+				];
+				return lines.join('\n') + '\n';
+			});
+			return;
+		}
+		case 'recall-shared': {
+			if (positionals.length === 0 && !flags.query) throw new UsageError('recall-shared requires a query');
+			const query = queryFrom(command, flags, positionals);
+			const options: { limit?: number; kind?: MemoryKind } = {
+				limit: optionalLimitFlag(flags),
+				kind: stringFlag(flags, 'kind', false) as MemoryKind | undefined
+			};
+			const service = new LearningService(new LearningStore());
+			const result = service.recallShared(query, options);
+			service.store.close();
+			output(result, json, () => formatSharedRecall(result));
+			return;
+		}
+		case 'list-shared': {
+			const options: ListOptions = {
+				status: stringFlag(flags, 'status', false) as MemoryStatus | 'all' | undefined,
+				kind: stringFlag(flags, 'kind', false) as MemoryKind | undefined,
+				limit: optionalLimitFlag(flags)
+			};
+			const service = new LearningService(new LearningStore());
+			const result = service.listShared(options);
+			service.store.close();
+			output(result, json, () => {
+				if (result.items.length === 0) return `Shared bank (${result.bankId}): no memories.\n`;
+				const lines = [`Shared bank (${result.bankId}): ${result.items.length} memories`];
+				for (const item of result.items) lines.push(`- ${entryText(item)}`);
+				return lines.join('\n') + '\n';
+			});
+			return;
+		}
+		case 'get-shared':
+		case 'trace-shared': {
+			const positionalId = oneOptionalPositional(command, positionals);
+			const flagId = stringFlag(flags, 'id', false);
+			if (positionalId && flagId) throw new UsageError(`${command} accepts an id either positionally or with --id, not both`);
+			const id = flagId ?? positionalId;
+			if (!id) throw new UsageError(`--id is required for ${command}`);
+			const service = new LearningService(new LearningStore());
+			if (command === 'get-shared') {
+				const result = service.getShared(id);
+				service.store.close();
+				output(result, json, () => `shared: ${entryText(result)}\n`);
+			} else {
+				const result = service.traceShared(id);
+				service.store.close();
+				output(result, json, () => formatTrace(result));
+			}
+			return;
+		}
+		case 'decide-shared': {
+			const actor = stringFlag(flags, 'actor')!;
+			const id = stringFlag(flags, 'id')!;
+			const decision = stringFlag(flags, 'decision')!;
+			if (decision !== 'approve' && decision !== 'reject' && decision !== 'retire') {
+				throw new UsageError('--decision must be approve, reject or retire');
+			}
+			if (positionals.length > 0) throw new UsageError('decide-shared does not accept positional arguments');
+			const service = new LearningService(new LearningStore());
+			const result = service.decideShared(actor, id, decision as SharedDecision);
+			service.store.close();
+			output(result, json, () => {
+				return `shared ${decision} by ${result.actor}: ${entryText(result.entry)}\n`;
+			});
+			return;
+		}
 		case 'status': {
 			const agent = stringFlag(flags, 'agent', false);
 			if (positionals.length > 0) throw new UsageError('status does not accept positional arguments');
@@ -411,7 +534,11 @@ async function main(): Promise<number> {
 			stderr.write(`error: ${error.message}\n`);
 			return 2;
 		}
-		if (error instanceof StoreValidationError || error instanceof StoreNotFoundError) {
+		if (
+			error instanceof StoreValidationError ||
+			error instanceof StoreNotFoundError ||
+			error instanceof StorePermissionError
+		) {
 			stderr.write(`error: ${error.message}\n`);
 			return 1;
 		}

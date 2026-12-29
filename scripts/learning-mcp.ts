@@ -9,11 +9,13 @@ import {
 	MEMORY_KINDS,
 	MEMORY_STATUSES,
 	StoreNotFoundError,
+	StorePermissionError,
 	StoreValidationError,
 	type ListOptions,
 	type MemoryKind,
 	type MemoryPatch,
-	type MemoryStatus
+	type MemoryStatus,
+	type SharedDecision
 } from './lib/learning-store.ts';
 
 class ToolInputError extends Error {}
@@ -145,6 +147,75 @@ const TOOL_DEFINITIONS: JsonRecord[] = [
 		name: 'learning_core',
 		description: 'Read Hermes MEMORY.md and USER.md core files in read-only mode.',
 		inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+	},
+	{
+		name: 'learning_propose_shared',
+		description: 'Append a candidate shared team fact for owner approval; proposals never overwrite active shared facts.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				agent: { type: 'string', description: 'Proposing agent name' },
+				kind: { type: 'string', enum: [...MEMORY_KINDS] },
+				text: { type: 'string' },
+				source: { type: 'string' },
+				confidence: { type: 'number', minimum: 0, maximum: 1 },
+				idempotencyKey: { type: 'string' },
+				supersedes: { type: 'string', description: 'Optional active shared memory id this proposal replaces after approval' }
+			},
+			required: ['agent', 'kind', 'text', 'source'],
+			additionalProperties: false
+		}
+	},
+	{
+		name: 'learning_recall_shared',
+		description: 'Search active shared team memories with citations.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				query: { type: 'string' },
+				limit: { type: 'integer', minimum: 1, maximum: 100 },
+				kind: { type: 'string', enum: [...MEMORY_KINDS] }
+			},
+			required: ['query'],
+			additionalProperties: false
+		}
+	},
+	{
+		name: 'learning_list_shared',
+		description: 'List shared team memories including pending candidates for owner review.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				status: { type: 'string', enum: [...MEMORY_STATUSES, 'all'] },
+				kind: { type: 'string', enum: [...MEMORY_KINDS] },
+				limit: { type: 'integer', minimum: 1, maximum: 200 }
+			},
+			additionalProperties: false
+		}
+	},
+	{
+		name: 'learning_decide_shared',
+		description: 'Owner-only approval decision for a shared team memory: approve, reject or retire.',
+		inputSchema: {
+			type: 'object',
+			properties: {
+				actor: { type: 'string', description: 'Acting shared owner name' },
+				id: { type: 'string' },
+				decision: { type: 'string', enum: ['approve', 'reject', 'retire'] }
+			},
+			required: ['actor', 'id', 'decision'],
+			additionalProperties: false
+		}
+	},
+	{
+		name: 'learning_trace_shared',
+		description: 'Read the audit history for one shared team memory.',
+		inputSchema: {
+			type: 'object',
+			properties: { id: { type: 'string' } },
+			required: ['id'],
+			additionalProperties: false
+		}
 	}
 ];
 
@@ -258,6 +329,30 @@ class McpServer {
 		return this.getService().update(requiredString(args, 'agent'), requiredString(args, 'id'), patch);
 	}
 
+	private proposeShared(args: JsonRecord): unknown {
+		return this.getService().proposeShared({
+			agent: requiredString(args, 'agent'),
+			kind: requiredString(args, 'kind') as MemoryKind,
+			text: requiredString(args, 'text'),
+			source: requiredString(args, 'source'),
+			confidence: optionalNumber(args, 'confidence'),
+			idempotencyKey: optionalString(args, 'idempotencyKey'),
+			supersedes: optionalString(args, 'supersedes')
+		});
+	}
+
+	private decideShared(args: JsonRecord): unknown {
+		const decision = requiredString(args, 'decision');
+		if (decision !== 'approve' && decision !== 'reject' && decision !== 'retire') {
+			throw new ToolInputError('decision must be approve, reject or retire');
+		}
+		return this.getService().decideShared(
+			requiredString(args, 'actor'),
+			requiredString(args, 'id'),
+			decision as SharedDecision
+		);
+	}
+
 	private callTool(name: string, rawArgs: unknown): unknown {
 		const args = rawArgs === undefined ? {} : asRecord(rawArgs);
 		if (!args) throw new ToolInputError('tool arguments must be an object');
@@ -284,6 +379,23 @@ class McpServer {
 			}
 			case 'learning_core':
 				return readHermesCore();
+			case 'learning_propose_shared':
+				return this.proposeShared(args);
+			case 'learning_recall_shared':
+				return this.getService().recallShared(requiredString(args, 'query'), {
+					limit: optionalLimit(args),
+					kind: optionalString(args, 'kind') as MemoryKind | undefined
+				});
+			case 'learning_list_shared':
+				return this.getService().listShared({
+					status: optionalString(args, 'status') as MemoryStatus | 'all' | undefined,
+					kind: optionalString(args, 'kind') as MemoryKind | undefined,
+					limit: optionalLimit(args)
+				});
+			case 'learning_decide_shared':
+				return this.decideShared(args);
+			case 'learning_trace_shared':
+				return this.getService().traceShared(requiredString(args, 'id'));
 			default:
 				throw new ToolInputError(`unknown tool: ${name}`);
 		}
@@ -301,6 +413,7 @@ class McpServer {
 				error instanceof ToolInputError ||
 				error instanceof StoreValidationError ||
 				error instanceof StoreNotFoundError ||
+				error instanceof StorePermissionError ||
 				(error instanceof Error && /unknown tool/.test(error.message))
 			) {
 				this.respond(id, {
