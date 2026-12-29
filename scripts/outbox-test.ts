@@ -712,6 +712,30 @@ try {
 		replyBaselineSaved,
 		JSON.stringify(readState()?.autoPost?.[agentName])
 	);
+	const episodeLog = join(root, 'episodes.jsonl');
+	const episodes = existsSync(episodeLog)
+		? readFileSync(episodeLog, 'utf8')
+				.split('\n')
+				.filter((line) => line.trim() !== '')
+				.map((line) => JSON.parse(line) as Record<string, unknown>)
+		: [];
+	const replyMessage = postedMessages.find(
+		(message) => message.body === 'Auto-posted after restart reply'
+	);
+	const episode = episodes.find((entry) => entry.replyMessageId === replyMessage?.id);
+	check(
+		'shadow episode capture writes one episode line for the posted reply',
+		episode !== undefined &&
+			episode.shadow === true &&
+			episode.agent === agentName &&
+			episode.roomId === room.id &&
+			episode.promptMessageId === autoPosted.id &&
+			episode.sessionDir === session2Dir &&
+			episode.result === 'success' &&
+			Array.isArray(episode.memoryIdsUsed) &&
+			typeof episode.ts === 'string',
+		JSON.stringify(episode)
+	);
 
 	const output = `${stdout}\n${stderr}`;
 	check('bridge never logs a dropped message for the outbox cases', !output.includes('dropped message '));
