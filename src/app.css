@@ -850,3 +850,68 @@ textarea {
 		max-height: 38dvh;
 	}
 }
+
+.agent-state-strip {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.4rem;
+	padding: 0.4rem 1rem;
+	border-bottom: 1px solid var(--border);
+	background: var(--panel);
+	font-size: 0.72rem;
+}
+
+.agent-state-caption {
+	color: var(--muted);
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+	font-size: 0.65rem;
+	margin-right: 0.2rem;
+}
+
+.agent-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.12rem 0.5rem;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	max-width: 100%;
+}
+
+.agent-state.idle {
+	color: var(--muted);
+}
+
+.agent-state.unknown {
+	color: var(--muted);
+	border-style: dashed;
+}
+
+.agent-state.working {
+	color: #68d391;
+	border-color: #2f855a;
+}
+
+.agent-state.waiting {
+	color: #f6ad55;
+	border-color: #c05621;
+}
+
+.agent-state.blocked {
+	color: #fc8181;
+	border-color: #c53030;
+}
+
+.agent-state-self {
+	color: var(--muted);
+	font-style: italic;
+}
+
+.agent-state-task {
+	color: var(--muted);
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}

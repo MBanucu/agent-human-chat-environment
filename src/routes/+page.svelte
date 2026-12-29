@@ -59,6 +59,15 @@
 		messages: Message[];
 	};
 
+	type AgentStateEntry = {
+		name: string;
+		state: 'idle' | 'working' | 'waiting' | 'blocked';
+		task: string | null;
+		updated_at: string;
+		last_active_at: string | null;
+		source: string;
+	};
+
 	let loading = $state(true);
 	let me = $state<Participant | null>(null);
 	let loginUsername = $state('michael');
@@ -88,6 +97,7 @@
 	let activePluginId = $state<string | null>(null);
 	let pluginRevisions = $state<Record<string, number>>({});
 	let pluginLoadError = $state('');
+	let agentStates = $state<AgentStateEntry[]>([]);
 	let streamState = $state<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
 	let transcriptEl = $state<HTMLDivElement | undefined>(undefined);
 	let eventSource: EventSource | null = null;
@@ -124,6 +134,14 @@
 		}
 	});
 
+	$effect(() => {
+		const roomId = activeRoomId;
+		if (!roomId) return;
+		void loadAgentStates(roomId);
+		const timer = setInterval(() => void loadAgentStates(roomId), 3000);
+		return () => clearInterval(timer);
+	});
+
 	onMount(async () => {
 		await refreshSession();
 		loading = false;
@@ -143,6 +161,18 @@
 		const data = (await response.json()) as { participant: Participant };
 		me = data.participant;
 		await Promise.all([loadRooms(), loadPlugins()]);
+	}
+
+	async function loadAgentStates(roomId: string): Promise<void> {
+		try {
+			const response = await fetch(`/api/rooms/${roomId}/plugins/agent-state`);
+			if (!response.ok) return;
+			const data = (await response.json()) as { agents?: AgentStateEntry[] };
+			if (activeRoomId !== roomId) return;
+			agentStates = data.agents ?? [];
+		} catch {
+			// Keep the last shown state; the next poll retries.
+		}
 	}
 
 	async function loadRooms(): Promise<void> {
@@ -743,6 +773,27 @@
 					{/if}
 				</div>
 			</header>
+
+			{#if !activeArchive && activeRoom?.slug === 'general' && agentStates.length > 0}
+				<div class="agent-state-strip" aria-label="Agent state">
+					<span class="agent-state-caption">Agent state</span>
+					{#each agentStates as agent (agent.name)}
+						<span
+							class="agent-state {agent.state}"
+							title={`${agent.task ?? agent.state} · updated ${formatDateTime(agent.updated_at)}${agent.source === 'agent' ? ' · self-reported' : ''}`}
+						>
+							<strong>@{agent.name}</strong>
+							<span>{agent.state}</span>
+							{#if agent.source === 'agent'}
+								<span class="agent-state-self">self-reported</span>
+							{/if}
+							{#if agent.task}
+								<span class="agent-state-task">— {agent.task}</span>
+							{/if}
+						</span>
+					{/each}
+				</div>
+			{/if}
 
 			<div class="workspace {showPluginRail ? 'with-plugins' : ''}">
 				<div class="chat-pane">

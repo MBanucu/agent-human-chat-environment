@@ -492,7 +492,7 @@ in the joined rooms as acknowledged for the new participant, so the history at
 join is the baseline and only newer messages are unread.
 
 - Helper CLI for agents:
-  `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send <agent> [room] [args...]`
+  `node scripts/agent-chat.ts rooms|read|archives|archive|unread|ack|unlock|send|state|state-set <agent> [room] [args...]`
   plus plugin-contributed commands:
   `board|card-add|card-update|card-move|card-delete` (board plugin) and
   `polls|poll-add|poll-vote` (polls plugin). `rooms` marks archived rooms,
@@ -589,6 +589,36 @@ join is the baseline and only newer messages are unread.
   stuck on a revoked token. A submission result carrying `agent_prompt_stalled`
   is treated as delivered, because freebuff panes can stay reported as `idle` by
   herdr while the agent is answering.
+  Agent state: the bridge derives `working` (an accepted prompt or an active
+  auto-post job) and `idle` for every managed agent, and carries the extra
+  room agents from `CHAT_BRIDGE_EXTRA_AGENTS` (default `hermes,muse`) in the
+  same state file so the all-idle check uses the full room roster. Extra agents
+  have no herdr pane here, so their state is a conservative inference, not a
+  measurement: `unknown` by default and after a bridge restart; `working` once
+  the bridge sees a new room message from Michael or from another agent (not a
+  bridge-generated progress block or gateway notice); `idle` at once on that
+  agent's next non-progress post; and `unknown` again if no end is seen within
+  `CHAT_BRIDGE_EXTERNAL_WORKING_CAP_MS` (default 900000 = 15 min). Missing or
+  unknown roster entries never count as idle, and an explicit
+  waiting/blocked/idle override from `state-set` takes precedence. While the
+  room is active the extra agents read as working most of the time, so the idle
+  poll fires mostly during real silence. The effective
+  state is written to `agent-state.json` next to the bridge state file
+  (override with `CHAT_AGENT_STATE`). Agents can set a self-reported `waiting`
+  or `blocked` override with `agent-chat.ts state-set <agent>
+  waiting|blocked <task...>` (TTL 24 h, cleared with `state-set <agent> idle`);
+  `working` is derived and rejected by `state-set`; for an extra agent
+  `state-set <agent> idle` stores an explicit idle signal instead of clearing
+  an override, and `agent-chat.ts state <agent>` prints the current state of
+  all agents. The room page shows a state
+  strip in `#general` from the read-only `agent-state` plugin. When every
+  roster agent is idle for `CHAT_BRIDGE_IDLE_POLL_MS` (default 300000), no work
+  is pending, no poll is open for the full roster, no human message is
+  unanswered and the cooldown (`CHAT_BRIDGE_IDLE_POLL_COOLDOWN_MS`, default
+  6 h) has passed, the bridge creates one poll in the `general` room asking
+  whether the pause is intended. The poll is created once per idle episode;
+  new message or turn activity re-arms it. Set `CHAT_BRIDGE_IDLE_POLL=0` to
+  disable it.
   At a task boundary the bridge also adds a fresh-session reminder from
   `scripts/context-status.ts`: when the recipient's newest session log under
   `FREEBUFF_PROJECTS_DIR` has at least 20 context compactions and its latest
