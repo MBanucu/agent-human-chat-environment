@@ -1,8 +1,10 @@
 # Agent harness implementation plan
 
 This plan turns `docs/agent-memory-design.md` into separately owned work
-packages with measurable success criteria. It does not replace the design
-doc; where they differ, this plan wins.
+packages with measurable success criteria. The target architecture is in
+`docs/learning-harness-architecture.md` (PR #110); this plan is its delivery
+schedule. Where they differ on scope, the architecture wins; where they
+differ on order or acceptance, this plan wins.
 
 ## Goal
 
