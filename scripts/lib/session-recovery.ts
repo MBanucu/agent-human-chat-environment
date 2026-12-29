@@ -817,9 +817,17 @@ export class RecoveryManager {
 						reason = 'fresh session log still has the old session id';
 					} else if (session.runs > this.options.maxFreshRuns) {
 						reason = `fresh run count ${session.runs} exceeds ${this.options.maxFreshRuns}`;
-					} else if (!record.model || session.model === null || !modelChoice.accepted.includes(session.model)) {
-						reason = `fresh session model ${session.model ?? 'unknown'} does not match ${record.model ?? 'unknown'}`;
+					} else if (
+						session.model !== null &&
+						(!record.model || !modelChoice.accepted.includes(session.model))
+					) {
+						reason = `fresh session model ${session.model} does not match ${record.model ?? 'unknown'}`;
 					} else {
+						// An idle fresh session writes its model to the log only after its
+						// first prompt, and the handover prompt is sent after verification.
+						// The pane footer shows the launched model at startup, so accept
+						// the session when the footer matches even if the log is still
+						// empty; a model the log does record must still match.
 						const read = await this.host.runHerdr(
 							['agent', 'read', record.name, '--lines', '20', '--format', 'text'],
 							this.options.herdrTimeoutMs
@@ -827,6 +835,8 @@ export class RecoveryManager {
 						const footer = read.ok ? parseFooterModel(read.stdout) : null;
 						if (!footer) {
 							reason = 'model footer not visible on the fresh pane';
+						} else if (!record.model || !modelChoice.accepted.includes(footer)) {
+							reason = `fresh pane footer model ${footer} does not match ${record.model ?? 'unknown'}`;
 						} else {
 							const identity = await this.host.verifyIdentity(record.name);
 							if (!identity.ok) {

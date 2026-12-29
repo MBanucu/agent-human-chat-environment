@@ -721,10 +721,12 @@ join is the baseline and only newer messages are unread.
   `--model`; a null model is refused rather than starting the default. It then
   verifies the fresh agent is on the new pane, in the preserved workspace, has
   a new session log with at most
-  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, a session-log model
+  `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, a visible model
+  footer whose display name matches the resolved model, a session-log model
   that matches the resolved model by catalog key, compiled id (`fbm1...`) or
-  display name, a visible model footer (display name only), and passes an
-  identity check with its own token (`/api/me`). Only
+  display name when the log already has one (an idle fresh session writes
+  its model only after its first prompt, and the handover prompt is sent after
+  verification), and passes an identity check with its own token (`/api/me`). Only
   after the handover prompt is accepted does it reset the agent's pending outbox
   entries to replay once (dropping every id `<= lastDeliveredMessageId`, then
   clearing delivery probe and stale auto-post baseline). The handover uses the
