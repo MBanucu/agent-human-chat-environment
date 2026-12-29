@@ -897,6 +897,9 @@ the Browser MCP popup.
   the threshold, no reminder for a turn in progress or a prompt without an
   answer yet, the reminder after the turn finishes, and its clearing when a
   newer fresh session starts).
+- Scoring test: `npm run test:scoring` (offline checks for the harness outcome
+  scoring rules in `scripts/lib/harness-scoring.ts`; see
+  `docs/agent-harness-scoring.md`).
 - All automated checks: `npm test` (smoke + board + poll + agents + settings +
   herdr + bridge-clear + auto-post + fresh-session + lock queue; writes test
   messages/rooms to the target database, so point
