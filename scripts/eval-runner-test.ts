@@ -52,12 +52,14 @@ check('validate rejects task without outcome', v2.status === 1 && v2.stderr.incl
 const planDir = join(badDir, 'plan');
 const p = run(['plan', taskSetPath, '--out', planDir]);
 check('plan passes', p.status === 0 && p.stdout.includes('PASS plan written'), p.stderr);
-let plan: PlanFile | null = null;
-try {
-	plan = JSON.parse(readFileSync(join(planDir, 'plan.json'), 'utf8')) as PlanFile;
-} catch {
-	plan = null;
+function readPlan(path: string): PlanFile | null {
+	try {
+		return JSON.parse(readFileSync(path, 'utf8')) as PlanFile;
+	} catch {
+		return null;
+	}
 }
+const plan = readPlan(join(planDir, 'plan.json'));
 check('plan has 15 tasks', plan !== null && plan.tasks.length === 15, plan ? String(plan.tasks.length) : 'no plan');
 let planOk = plan !== null;
 if (plan) {
