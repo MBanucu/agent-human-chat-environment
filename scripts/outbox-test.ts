@@ -297,6 +297,15 @@ function readState(): StateShape | null {
 	}
 }
 
+function readEpisodes(): Array<Record<string, unknown>> {
+	const episodeLog = join(root, 'episodes.jsonl');
+	if (!existsSync(episodeLog)) return [];
+	return readFileSync(episodeLog, 'utf8')
+		.split('\n')
+		.filter((line) => line.trim() !== '')
+		.map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
 function outboxEntry(messageId: number): OutboxEntryShape | undefined {
 	return readState()?.outbox?.[agentName]?.[String(messageId)];
 }
@@ -712,13 +721,7 @@ try {
 		replyBaselineSaved,
 		JSON.stringify(readState()?.autoPost?.[agentName])
 	);
-	const episodeLog = join(root, 'episodes.jsonl');
-	const episodes = existsSync(episodeLog)
-		? readFileSync(episodeLog, 'utf8')
-				.split('\n')
-				.filter((line) => line.trim() !== '')
-				.map((line) => JSON.parse(line) as Record<string, unknown>)
-		: [];
+	const episodes = readEpisodes();
 	const replyMessage = postedMessages.find(
 		(message) => message.body === 'Auto-posted after restart reply'
 	);
@@ -731,10 +734,64 @@ try {
 			episode.roomId === room.id &&
 			episode.promptMessageId === autoPosted.id &&
 			episode.sessionDir === session2Dir &&
-			episode.result === 'success' &&
+			episode.result === 'unknown' &&
 			Array.isArray(episode.memoryIdsUsed) &&
 			typeof episode.ts === 'string',
 		JSON.stringify(episode)
+	);
+	// An error turn writes a failure episode with no reply message.
+	const errorBaselinePrompts = promptBlocksFor(nextMessageId).length;
+	const errorMessage = addMessage('Outbox turn error');
+	const errorPrompted = await waitFor(
+		() => promptBlocksFor(errorMessage.id).length > errorBaselinePrompts,
+		5000,
+		'error turn prompt'
+	);
+	const errorAccepted = await waitFor(
+		() =>
+			outboxEntry(errorMessage.id) !== undefined &&
+			typeof outboxEntry(errorMessage.id)?.acceptedAt === 'number',
+		5000,
+		'error turn accepted'
+	);
+	echoPromptToTranscript(errorMessage.id);
+	const errorConfirmed = await waitFor(
+		() => outboxEntry(errorMessage.id) === undefined,
+		5000,
+		'error turn prompt confirmed'
+	);
+	const errorTranscriptId = `ai-error-${Date.now()}`;
+	activeSession.messages.push({
+		id: errorTranscriptId,
+		variant: 'ai',
+		content: '',
+		isComplete: true,
+		userError: true,
+		blocks: []
+	});
+	writeFileSync(activeSession.file, JSON.stringify(activeSession.messages));
+	const errorEpisodeFound = await waitFor(
+		() =>
+			readEpisodes().some(
+				(entry) =>
+					entry.promptMessageId === errorMessage.id &&
+					entry.transcriptMessageId === errorTranscriptId
+			),
+		5000,
+		'failure episode written'
+	);
+	const failureEpisode = readEpisodes().find(
+		(entry) => entry.promptMessageId === errorMessage.id
+	);
+	check(
+				'a turn error writes a failure episode with no reply message',
+		errorPrompted &&
+		errorAccepted &&
+		errorEpisodeFound &&
+			failureEpisode?.result === 'failure' &&
+			failureEpisode?.replyMessageId === null &&
+			failureEpisode?.agent === agentName,
+		JSON.stringify(failureEpisode)
 	);
 
 	const output = `${stdout}\n${stderr}`;

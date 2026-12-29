@@ -659,10 +659,11 @@ type EpisodeRecord = {
 	roomId: string;
 	roomSlug: string;
 	promptMessageId: number;
-	replyMessageId: number;
+	replyMessageId: number | null;
 	transcriptMessageId: string | null;
 	sessionDir: string | null;
-	result: 'success';
+	// 'unknown' until an objective score exists; 'failure' for a turn error.
+	result: 'unknown' | 'failure';
 	memoryIdsUsed: string[];
 };
 
@@ -1037,7 +1038,7 @@ async function autoPostAnswer(
 					replyMessageId,
 					transcriptMessageId: result.messageId,
 					sessionDir: baseline.sessionDir,
-					result: 'success',
+					result: 'unknown',
 					memoryIdsUsed: []
 				});
 			}
@@ -1046,6 +1047,17 @@ async function autoPostAnswer(
 		if (result.status === 'error') {
 			baseline.aiMessageIds.add(result.messageId);
 			await flushPendingIntermediates('turn-error');
+			recordEpisode({
+				agent: name,
+				roomId,
+				roomSlug,
+				promptMessageId: afterMessageId,
+				replyMessageId: null,
+				transcriptMessageId: result.messageId,
+				sessionDir: baseline.sessionDir,
+				result: 'failure',
+				memoryIdsUsed: []
+			});
 			log(
 				`skipped auto-post for ${name} in #${roomSlug}: session message ${result.messageId} ended with an error`
 			);
