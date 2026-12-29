@@ -103,7 +103,7 @@
 	let streamState = $state<'idle' | 'connecting' | 'live' | 'reconnecting'>('idle');
 	const NOTIFY_ALL_IDLE_KEY = 'chat.notifyAllIdle';
 	let previousAgentStates: AgentStateEntry[] = [];
-	let notifyWorker: ServiceWorkerRegistration | null = null;
+	let notifyWorkerPromise: Promise<ServiceWorkerRegistration | null> | null = null;
 	let transcriptEl = $state<HTMLDivElement | undefined>(undefined);
 	let eventSource: EventSource | null = null;
 	let atBottom = true;
@@ -200,13 +200,19 @@
 		return Notification.permission;
 	}
 
-	async function prepareNotifyWorker(): Promise<void> {
-		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-		try {
-			notifyWorker = await navigator.serviceWorker.register('/idle-notify-sw.js');
-		} catch {
-			notifyWorker = null;
+	function prepareNotifyWorker(): Promise<ServiceWorkerRegistration | null> {
+		if (notifyWorkerPromise) return notifyWorkerPromise;
+		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+			return Promise.resolve(null);
 		}
+		notifyWorkerPromise = navigator.serviceWorker
+			.register('/idle-notify-sw.js')
+			.catch(() => {
+				// Let a later idle episode try again.
+				notifyWorkerPromise = null;
+				return null;
+			});
+		return notifyWorkerPromise;
 	}
 
 	async function enableIdleNotifications(): Promise<void> {
@@ -250,10 +256,16 @@
 		const title = 'All agents are idle';
 		const body = `All ${count} agents are idle.`;
 		try {
-			if (navigator.serviceWorker) {
-				const worker = notifyWorker ?? (await navigator.serviceWorker.ready);
-				await worker.showNotification(title, { body, tag: 'all-idle' });
-				return;
+			if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+				// Never wait forever on the worker: fall back to the page constructor.
+				const worker = await Promise.race([
+					prepareNotifyWorker(),
+					new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))
+				]);
+				if (worker) {
+					await worker.showNotification(title, { body, tag: 'all-idle' });
+					return;
+				}
 			}
 		} catch {
 			// Fall back to the page constructor below.
