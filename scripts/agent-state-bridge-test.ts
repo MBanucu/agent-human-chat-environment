@@ -360,7 +360,7 @@ try {
 	seededPolls = [];
 	await stopBridge(children[children.length - 1]!);
 
-	// Scenario D: conservative inference for extra agents.
+	// Scenario D: a room message never invents a state for an extra agent.
 	setupHarness('d', 400);
 	postedPolls = [];
 	messages = [];
@@ -369,7 +369,7 @@ try {
 	await startBridge('scenario D');
 	await waitFor(() => {
 		try {
-			const agents = loadAgentStates(children[children.length - 1] ? join(root, 'd', 'agent-state.json') : '').agents;
+			const agents = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
 			return agents.hermes?.state === 'unknown' && agents.muse?.state === 'unknown';
 		} catch {
 			return false;
@@ -378,27 +378,26 @@ try {
 	addAgentMessage(agentName, '[intermediate progress update — 1 block]\n\n[2026-12-29T03:00:00.000Z]\nWorking');
 	await sleep(400);
 	const afterProgress = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
-	check('a bridge progress block does not start extra agents',
+	check('a bridge progress block does not change extra agents',
 		afterProgress.hermes?.state === 'unknown' && afterProgress.muse?.state === 'unknown',
 		`hermes=${afterProgress.hermes?.state} muse=${afterProgress.muse?.state}`);
 	addHumanMessage('New task for the room');
-	const extrasWorking = await waitFor(() => {
-		const agents = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
-		return agents.hermes?.state === 'working' && agents.muse?.state === 'working';
-	}, 3000, 'extras working');
-	check('a new room message starts extra agents as inferred working', extrasWorking);
-	addAgentMessage('hermes', 'Done with the task');
-	const hermesFinished = await waitFor(() => {
-		const agents = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
-		return agents.hermes?.state === 'idle' && agents.muse?.state === 'working';
-	}, 3000, 'hermes idle after finish');
-	check('an extra agent becomes idle at once on its own non-progress message', hermesFinished);
 	await sleep(700);
-	check('no idle poll is created while an extra agent is working or unknown', postedPolls.length === 0, `polls=${postedPolls.length}`);
+	const afterHuman = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
+	check('a human room message does not change extra agents',
+		afterHuman.hermes?.state === 'unknown' && afterHuman.muse?.state === 'unknown',
+		`hermes=${afterHuman.hermes?.state} muse=${afterHuman.muse?.state}`);
+	addAgentMessage('hermes', 'Done with the task');
+	await sleep(700);
+	const afterAgentPost = loadAgentStates(join(root, 'd', 'agent-state.json')).agents;
+	check('a normal post by an extra agent does not change its state either',
+		afterAgentPost.hermes?.state === 'unknown' && afterAgentPost.muse?.state === 'unknown',
+		`hermes=${afterAgentPost.hermes?.state} muse=${afterAgentPost.muse?.state}`);
+	check('no idle poll is created while extra agents are unknown', postedPolls.length === 0, `polls=${postedPolls.length}`);
 	await stopBridge(children[children.length - 1]!);
 
-	// Scenario E: inferred start clears a self-reported idle override.
-	const harnessE = setupHarness('e', 1200);
+	// Scenario E: a self-reported state is the only signal, and room activity keeps it.
+	const harnessE = setupHarness('e', 400);
 	setExplicitState(harnessE.stateFile, 'hermes', 'idle', '');
 	setExplicitState(harnessE.stateFile, 'muse', 'idle', '');
 	postedPolls = [];
@@ -410,16 +409,13 @@ try {
 		const agents = loadAgentStates(join(root, 'e', 'agent-state.json')).agents;
 		return agents.hermes?.state === 'idle' && agents.muse?.state === 'idle';
 	}, 2000, 'explicit idle shown');
-	check('explicit idle overrides are shown before any activity', initiallyIdle);
-	await sleep(200);
+	check('a self-reported idle state is shown at startup', initiallyIdle);
 	addHumanMessage('Question for Hermes');
-	const clearedByInference = await waitFor(() => {
-		const agents = loadAgentStates(join(root, 'e', 'agent-state.json')).agents;
-		return agents.hermes?.state === 'working' && agents.muse?.state === 'working';
-	}, 3000, 'inferred start clears idle');
-	check('a human message clears the explicit idle override and starts inferred working', clearedByInference);
-	await sleep(1600);
-	check('no idle poll fires after the inferred start cleared explicit idle', postedPolls.length === 0, `polls=${postedPolls.length}`);
+	await sleep(700);
+	const afterMessage = loadAgentStates(join(root, 'e', 'agent-state.json')).agents;
+	check('room activity does not clear or override a self-reported idle state',
+		afterMessage.hermes?.state === 'idle' && afterMessage.muse?.state === 'idle',
+		`hermes=${afterMessage.hermes?.state} muse=${afterMessage.muse?.state}`);
 	await stopBridge(children[children.length - 1]!);
 
 	check('no bridge test stdout reported a fatal error',
