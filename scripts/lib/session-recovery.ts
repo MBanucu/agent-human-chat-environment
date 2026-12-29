@@ -55,6 +55,19 @@ export type RecoveryFreshSession = {
 	runs: number;
 };
 
+export type RecoveryModelOption = {
+	key: string;
+	handle?: string | null;
+	name: string;
+};
+
+export type RecoveryModelChoice = {
+	/** Value passed to `--model`; the Freebuff CLI accepts the display name. */
+	launch: string;
+	/** Session-log model values that identify the same model. */
+	accepted: string[];
+};
+
 export type RecoveryHandoverSnapshot = {
 	lastDeliveredMessageId: number | null;
 	lastRoom: RecoveryRoomRef | null;
@@ -76,6 +89,7 @@ export type RecoveryHost = {
 	lastDeliveredMessageId(name: string): number | null;
 	lastRoom(name: string): RecoveryRoomRef | null;
 	freshSessionFor(name: string): RecoveryFreshSession;
+	resolveModel(model: string): Promise<RecoveryModelChoice>;
 	verifyIdentity(name: string): Promise<{ ok: boolean; detail: string }>;
 	postNotice(text: string): Promise<void>;
 	postAlert(name: string, text: string): Promise<void>;
@@ -288,6 +302,28 @@ function safeModelArg(value: string | null): string | null {
 		if (code < 0x20 || code === 0x7f) return null;
 	}
 	return value.trim() || null;
+}
+
+/**
+ * Translate a signal model to a launch argument and the session-log values it
+ * may appear as. The lifecycle signal carries the chat catalog key (for
+ * example `m-61c26317cc`), which the Freebuff CLI rejects; `--model` needs the
+ * display name. The fresh session log then records the compiled id (`fbm1...`)
+ * or another of the catalog's names for the same model, so verification
+ * accepts the catalog key, the compiled id and the display name.
+ */
+export function resolveRecoveryModel(
+	model: string,
+	options: readonly RecoveryModelOption[]
+): RecoveryModelChoice {
+	const wanted = model.trim();
+	const match = options.find(
+		(option) =>
+			option.key === wanted || option.name === wanted || (option.handle ?? '') === wanted
+	);
+	if (!match) return { launch: wanted, accepted: [wanted] };
+	const accepted = [match.key, match.handle ?? '', match.name].filter((value) => value.length > 0);
+	return { launch: match.name, accepted: [...new Set(accepted)] };
 }
 
 export function parseFooterModel(paneText: string): string | null {
@@ -614,6 +650,7 @@ export class RecoveryManager {
 			if (!model) {
 				throw new Error('signal has no model; refusing to start the default model instead of the same model');
 			}
+			const modelChoice = await this.host.resolveModel(model);
 			const captured = this.snapshotFor(name);
 			const lastDelivered = captured.lastDeliveredMessageId;
 			const replayEntries = captured.pending.filter(
@@ -661,14 +698,14 @@ export class RecoveryManager {
 				'120000',
 				'--',
 				'--model',
-				model
+				modelChoice.launch
 			];
 			const started = await this.host.runHerdr(startArgs, options.startTimeoutMs);
 			if (!started.ok) {
 				await this.host.runHerdr(['tab', 'close', created.tabId], options.closeTimeoutMs);
 				throw new Error('fresh agent start failed');
 			}
-			const verification = await this.waitForFreshAgent(record, created.paneId);
+			const verification = await this.waitForFreshAgent(record, created.paneId, modelChoice);
 			if (!verification.ok) {
 				await this.host.runHerdr(['tab', 'close', created.tabId], options.closeTimeoutMs);
 				throw new Error(`fresh agent verification failed: ${verification.reason}`);
@@ -757,7 +794,8 @@ export class RecoveryManager {
 
 	private async waitForFreshAgent(
 		record: RecoveryRecord,
-		paneId: string
+		paneId: string,
+		modelChoice: RecoveryModelChoice
 	): Promise<{ ok: boolean; reason: string }> {
 		const deadline = this.host.now() + this.options.verifyTimeoutMs;
 		let reason = 'fresh agent not listed';
@@ -779,7 +817,7 @@ export class RecoveryManager {
 						reason = 'fresh session log still has the old session id';
 					} else if (session.runs > this.options.maxFreshRuns) {
 						reason = `fresh run count ${session.runs} exceeds ${this.options.maxFreshRuns}`;
-					} else if (!record.model || session.model !== record.model) {
+					} else if (!record.model || session.model === null || !modelChoice.accepted.includes(session.model)) {
 						reason = `fresh session model ${session.model ?? 'unknown'} does not match ${record.model ?? 'unknown'}`;
 					} else {
 						const read = await this.host.runHerdr(

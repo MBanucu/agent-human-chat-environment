@@ -64,7 +64,12 @@ import {
 	resolveHerdrSocketPath,
 	type HerdrAgentSnapshot
 } from './lib/herdr-state.ts';
-import { RecoveryManager, resolveRecoveryDir } from './lib/session-recovery.ts';
+import {
+	RecoveryManager,
+	resolveRecoveryDir,
+	resolveRecoveryModel
+} from './lib/session-recovery.ts';
+import { listFreebuffModelOptions } from '../src/lib/plugins/agents/freebuff-models.ts';
 import {
 	activeExplicitState,
 	allAgentsIdle,
@@ -720,6 +725,14 @@ const recoveryManager = new RecoveryManager(
 		lastDeliveredMessageId: (name) => lastDeliveredMessageIds.get(name) ?? null,
 		lastRoom: (name) => lastRooms.get(name) ?? null,
 		freshSessionFor: (name) => currentFreshSession(name),
+		resolveModel: async (model) => {
+			try {
+				return resolveRecoveryModel(model, await listFreebuffModelOptions());
+			} catch {
+				// A catalog outage must not block recovery of an accepted model value.
+				return { launch: model, accepted: [model] };
+			}
+		},
 		verifyIdentity: async (name) => {
 			try {
 				const token = readAgentToken(name);

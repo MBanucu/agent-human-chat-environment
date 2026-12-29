@@ -162,6 +162,8 @@ const bridgeEnv: NodeJS.ProcessEnv = {
 	CHAT_BRIDGE_RECOVERY_BACKOFF_MAX_MS: '400',
 	CHAT_BRIDGE_RECOVERY_WAIT_MS: '1500',
 	FREEBUFF_PROJECTS_DIR: projectsDir,
+	// Keep recovery model resolution offline and deterministic in the fallback catalog.
+	AGENT_HUMAN_CHAT_ENVIRONMENT_FREEBUFF_CREDENTIALS: join(configDir, 'no-credentials.json'),
 	AGENT_HUMAN_CHAT_ENVIRONMENT_WORKSPACE_ROOT: join(root, 'workspace'),
 	AGENT_HUMAN_CHAT_ENVIRONMENT_ARCHIVE_ROOT: join(root, 'archive'),
 	AGENT_HUMAN_CHAT_ENVIRONMENT_TEMPLATES_DIR: join(scriptDir, '..', 'templates', 'agent-workspace'),
