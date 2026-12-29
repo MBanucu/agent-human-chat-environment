@@ -427,7 +427,7 @@ try {
 	check('bridge starts against the local stub and fake herdr', started, started ? '' : stdout || stderr);
 	if (!started) throw new Error('bridge did not start');
 
-	// 1. Several blocks inside one window become one labelled, routed message.
+	// 1. Several blocks inside one window become one labelled progress message that is not routed.
 	await startTurn('Turn 1: batch window');
 	const queuedBefore1 = queuedBlocks();
 	const before1 = agentOneMessages().length;
@@ -470,29 +470,18 @@ try {
 		body1.slice(0, 180).replace(/\n/g, '\\n')
 	);
 
-	const routedToTwo = await waitFor(
-		() =>
-			promptsFor(agentTwo, batch1?.id ?? 0).length > 0,
-		3000,
-		'batch routed to the other agent'
-	);
+	await sleep(500);
 	echoPrompts();
-	const routedConfirmed = await waitFor(
-		() => stdout.includes(`prompt confirmed for ${agentTwo} with message id ${batch1?.id}`),
-		3000,
-		'batch prompt confirmed for the other agent'
-	);
-	await sleep(300);
 	const routedPrompts = promptsFor(agentTwo, batch1?.id ?? 0);
-	const routedBlock = routedPrompts[0] ?? '';
+	const routedLogged = stdout.includes(`routed message ${batch1?.id ?? 0} `);
+	const progressLogged = stdout.includes(`progress block is status, not a request`);
 	check(
-		'one batched message is routed as one prompt to another agent',
-		routedToTwo &&
-			routedConfirmed &&
-			routedPrompts.length === 1 &&
-			routedBlock.includes('first routine step') &&
-			routedBlock.includes('second routine step'),
-		`prompts=${routedPrompts.length}`
+		'a batched progress message stays in the room and is not routed to another agent',
+		batch1Posted &&
+			routedPrompts.length === 0 &&
+			!routedLogged &&
+			progressLogged,
+		`prompts=${routedPrompts.length} routed=${routedLogged} ignored=${progressLogged}`
 	);
 
 	writeFinal(turn1, 'Final after batch window');

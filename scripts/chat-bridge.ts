@@ -1312,17 +1312,28 @@ async function pollRoom(room: Room): Promise<void> {
 		if (message.id <= (cursors.get(room.id) ?? 0)) continue;
 		const activity = roomActivity.get(room.id) ?? { lastHumanMessageId: 0, lastAgentMessageId: 0 };
 		const notice = isHermesAdapterNotice(message);
+		// Progress blocks are status, not a request. Routing them to the other
+		// agents would start a turn whose own progress block starts another turn,
+		// so the agents would keep waking each other and never look idle.
+		const progress = message.body.trimStart().startsWith('[intermediate progress update');
 		if (message.author.kind === 'human') {
 			activity.lastHumanMessageId = message.id;
-		} else {
+		} else if (!notice && !progress) {
 			// Progress blocks and gateway notices are activity, not an answer.
-			const progress = message.body.trimStart().startsWith('[intermediate progress update');
-			if (!notice && !progress) activity.lastAgentMessageId = message.id;
+			activity.lastAgentMessageId = message.id;
 		}
 		roomActivity.set(room.id, activity);
 		if (notice) {
 			log(
 				`ignored message ${message.id} in #${room.slug} from ${message.author.username}: Hermes gateway notice is not actionable`
+			);
+			cursors.set(room.id, message.id);
+			changed = true;
+			continue;
+		}
+		if (progress) {
+			log(
+				`ignored message ${message.id} in #${room.slug} from ${message.author.username}: progress block is status, not a request`
 			);
 			cursors.set(room.id, message.id);
 			changed = true;
