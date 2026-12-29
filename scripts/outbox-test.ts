@@ -357,6 +357,9 @@ try {
 		'first prompt accepted'
 	);
 	check('bridge keeps an accepted prompt pending until delivery evidence exists', firstAccepted);
+	// The turn ends without transcript evidence; the agent is idle again, so the
+	// bridge may retry the unconfirmed prompt.
+	setHerdrAgentStatus('idle');
 	const firstPersisted = await waitFor(
 		() => outboxEntry(first.id) !== undefined && readState()?.cursors?.[room.id] === first.id,
 		3000,

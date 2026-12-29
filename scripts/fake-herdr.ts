@@ -14,6 +14,7 @@ type FakeAgent = {
 	workspaceId?: string | null;
 	model?: string | null;
 	status?: string;
+	turnSeq?: number;
 };
 type FakeState = {
 	nextTab: number;
@@ -239,6 +240,12 @@ async function main(): Promise<void> {
 			);
 			process.exit(1);
 		}
+		const prompted = state.agents.find((entry) => entry.name === name);
+		if (prompted) {
+			prompted.status = 'working';
+			prompted.turnSeq = (prompted.turnSeq ?? 0) + 1;
+			saveState(state);
+		}
 		process.stdout.write(JSON.stringify({ ok: true }));
 		return;
 	}
@@ -254,6 +261,15 @@ async function main(): Promise<void> {
 						agent: 'freebuff',
 						agent_status: agent.status ?? 'running',
 						status: agent.status ?? 'running',
+						turn: {
+							phase:
+								(agent.status ?? 'running') === 'working'
+									? 'running'
+									: (agent.status ?? 'running') === 'idle'
+										? 'ready'
+										: 'completed',
+							last_seq: agent.turnSeq ?? 0
+						},
 						tab_id: agent.tabId,
 						pane_id: agent.paneId,
 						workspace_id: agent.workspaceId ?? null,
