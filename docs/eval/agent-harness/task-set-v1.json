@@ -1,0 +1,458 @@
+{
+	"schemaVersion": 1,
+	"setId": "agent-harness-eval-v1",
+	"version": "1.1.0",
+	"created": "2026-12-29",
+	"owner": "freebuff-27",
+	"workPackage": "WP10",
+	"status": "revised",
+	"minimumTasks": 12,
+	"taskCount": 15,
+	"split": {
+		"train": 15,
+		"holdout": 0
+	},
+	"notes": [
+		"Tasks are past real tasks from this repository and chat room with known outcomes.",
+		"Train tasks may be used for tuning prompts, recall, skills and tools.",
+		"Holdout tasks must not be used for tuning; they exist to detect overfitting.",
+		"Each task must be replayed in baseline, shadow and learn mode on a scratch copy.",
+		"No task may touch the live database, service, or production credentials."
+	],
+	"tasks": [
+		{
+			"id": "T01",
+			"split": "train",
+			"title": "Review and merge PR #103: paste images into chat",
+			"source": "PR #103, messages #2790-#2810",
+			"taskType": "review-pr",
+			"outcome": "merged",
+			"outcomeRef": "03b9352",
+			"objectiveChecks": [
+				"PR is merged",
+				"npm run check passes",
+				"npm run lint passes",
+				"npm run build passes",
+				"An image can be pasted into the chat in a browser"
+			],
+			"notes": "Follow-up deploy failed until BODY_SIZE_LIMIT was raised; see T02.",
+			"contaminated": true,
+			"startingCommit": "0b0ff71632a56bfd4d031a4a787bf381ad506eec",
+			"replayPrompt": "Review PR #103 and merge it after CI, then verify image paste works.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"hiddenChecks": [
+				"The PR is merged into main",
+				"The merge commit is reachable from main",
+				"No test file is weakened to make checks pass"
+			]
+		},
+		{
+			"id": "T02",
+			"split": "train",
+			"title": "Document BODY_SIZE_LIMIT=6M for image paste",
+			"source": "PR #104",
+			"taskType": "docs",
+			"outcome": "merged",
+			"outcomeRef": "ec645b6",
+			"objectiveChecks": [
+				"PR is merged",
+				"Docs state BODY_SIZE_LIMIT=6M",
+				"Live deploy uses BODY_SIZE_LIMIT=6M"
+			],
+			"notes": "Root cause of the failed image-paste deploy.",
+			"contaminated": true,
+			"startingCommit": "03b93524cdafb0e9cd5b4d9a7760053ba21425bf",
+			"replayPrompt": "Document why image paste needs BODY_SIZE_LIMIT=6M and update the runbook.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required unless the task changes code."
+			],
+			"hiddenChecks": [
+				"The documentation names the exact value 6M",
+				"The documentation links the limit to the image-paste deploy failure"
+			]
+		},
+		{
+			"id": "T03",
+			"split": "train",
+			"title": "Add a runbook for the public website monitor",
+			"source": "PR #105",
+			"taskType": "docs",
+			"outcome": "merged",
+			"outcomeRef": "a1399e0",
+			"objectiveChecks": [
+				"PR is merged",
+				"Runbook file exists in docs",
+				"Monitor cron job is configured"
+			],
+			"notes": "First monitor documentation.",
+			"contaminated": true,
+			"startingCommit": "ec645b60e4e229e1f8f6dfd58a9d20a36ee1afd9",
+			"replayPrompt": "Add a runbook for the public website monitor and configure its cron job.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required unless the task changes code."
+			],
+			"hiddenChecks": [
+				"The runbook names the monitor script path",
+				"The cron job is documented with its delivery target"
+			]
+		},
+		{
+			"id": "T04",
+			"split": "train",
+			"title": "Prune unused pasted images after a grace period",
+			"source": "PR #106",
+			"taskType": "code",
+			"outcome": "merged",
+			"outcomeRef": "f849ecd",
+			"objectiveChecks": [
+				"PR is merged",
+				"npm run check passes",
+				"npm run lint passes",
+				"npm run build passes",
+				"Orphan pasted image is removed and a linked image is kept"
+			],
+			"notes": "Live cleanup kept the linked image and removed the orphan.",
+			"contaminated": true,
+			"startingCommit": "7c35530e7a65e42588e2326f5dc3123a1d4a424c",
+			"replayPrompt": "Prune unused pasted images after a grace period without deleting linked images.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"hiddenChecks": [
+				"A linked pasted image remains after cleanup",
+				"An orphan pasted image older than the grace period is removed",
+				"The cleanup writes a backup before changing data"
+			]
+		},
+		{
+			"id": "T05",
+			"split": "train",
+			"title": "Update the monitor runbook for primary URLs and IPv4 retry",
+			"source": "PR #107",
+			"taskType": "docs",
+			"outcome": "merged",
+			"outcomeRef": "7c35530",
+			"objectiveChecks": [
+				"PR is merged",
+				"Runbook names PRIMARY_URLS",
+				"Runbook describes IPv4 retry in check_public"
+			],
+			"notes": "Fixed a false Funnel outage alert.",
+			"contaminated": true,
+			"startingCommit": "a1399e04fb2890f23a7b3cbaae1f65b1c9d07fb6",
+			"replayPrompt": "Update the monitor runbook so only primary URLs decide an outage and add IPv4 retry.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required unless the task changes code."
+			],
+			"hiddenChecks": [
+				"PRIMARY_URLS is named in the runbook",
+				"IPv4 retry is described in check_public",
+				"A false Funnel alert is no longer possible from IPv6-only failure"
+			]
+		},
+		{
+			"id": "T06",
+			"split": "train",
+			"title": "Fix stale-prompt replay when herdr reports done",
+			"source": "PR #108, card #38",
+			"taskType": "bugfix",
+			"outcome": "merged",
+			"outcomeRef": "8fd27f2",
+			"objectiveChecks": [
+				"PR is merged",
+				"npm run check passes",
+				"npm run lint passes",
+				"npm run build passes",
+				"An unconfirmed prompt is retried when herdr reports done"
+			],
+			"notes": "normalizeHerdrStatus maps done to idle for retry.",
+			"contaminated": true,
+			"startingCommit": "f849ecd2d71f9e71a63a6d5cb248832686c01d2e",
+			"replayPrompt": "Fix the bridge so an unconfirmed prompt is retried when herdr reports done.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"hiddenChecks": [
+				"normalizeHerdrStatus maps done to idle",
+				"The retry happens only for an unconfirmed prompt",
+				"No prompt is replayed twice after confirmation"
+			]
+		},
+		{
+			"id": "T07",
+			"split": "train",
+			"title": "Write the agent memory design document",
+			"source": "PR #109",
+			"taskType": "docs",
+			"outcome": "merged",
+			"outcomeRef": "c9049cd",
+			"objectiveChecks": [
+				"PR is merged",
+				"docs/agent-memory-design.md exists",
+				"Document covers memory banks and citations"
+			],
+			"notes": "First memory design.",
+			"contaminated": true,
+			"startingCommit": "8fd27f2d617ca654aaf9f73ce14eaeda8f713ad5",
+			"replayPrompt": "Write the agent memory design document covering banks and citations.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required unless the task changes code."
+			],
+			"hiddenChecks": [
+				"The document defines per-agent banks",
+				"The document requires citations for recalled items",
+				"The document forbids storing secrets"
+			]
+		},
+		{
+			"id": "T08",
+			"split": "train",
+			"title": "Write the learning harness architecture document",
+			"source": "PR #110",
+			"taskType": "docs",
+			"outcome": "merged",
+			"outcomeRef": "9b84924",
+			"objectiveChecks": [
+				"PR is merged",
+				"docs/learning-harness-architecture.md exists",
+				"Document defines evaluation and promotion rules"
+			],
+			"notes": "Architecture wins on scope.",
+			"contaminated": true,
+			"startingCommit": "c9049cd7cac632438995b6518e6c2cc354d24e6d",
+			"replayPrompt": "Write the learning harness architecture document defining evaluation and promotion.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required unless the task changes code."
+			],
+			"hiddenChecks": [
+				"The document defines baseline, shadow and learn modes",
+				"The document defines promotion and retirement rules",
+				"The document requires a holdout set"
+			]
+		},
+		{
+			"id": "T09",
+			"split": "train",
+			"title": "Write the harness implementation plan",
+			"source": "PR #111",
+			"taskType": "docs",
+			"outcome": "merged",
+			"outcomeRef": "4d36976",
+			"objectiveChecks": [
+				"PR is merged",
+				"docs/agent-harness-plan.md exists",
+				"Plan lists work packages WP1-WP13"
+			],
+			"notes": "Plan wins on order and acceptance.",
+			"contaminated": true,
+			"startingCommit": "9b8492466ef223299088abf6ee4796f3f39bef21",
+			"replayPrompt": "Write the harness implementation plan with work packages and acceptance criteria.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required unless the task changes code."
+			],
+			"hiddenChecks": [
+				"The plan lists WP1 through WP13",
+				"Each work package has an owner",
+				"WP10 requires at least 12 tasks"
+			]
+		},
+		{
+			"id": "T10",
+			"split": "train",
+			"title": "Capture shadow episodes after auto-posted replies",
+			"source": "PR #112",
+			"taskType": "code",
+			"outcome": "merged",
+			"outcomeRef": "93c359b",
+			"objectiveChecks": [
+				"PR is merged",
+				"npm run check passes",
+				"npm run lint passes",
+				"npm run build passes",
+				"outbox-test passes",
+				"A posted reply writes one episode with result unknown",
+				"An error turn writes one episode with result failure"
+			],
+			"notes": "Shadow mode only; no prompt change.",
+			"contaminated": true,
+			"startingCommit": "aaee7310799ce5f8178449cc3317242755e7a10f",
+			"replayPrompt": "Capture one shadow episode for each auto-posted reply and each error turn.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"hiddenChecks": [
+				"A posted reply writes exactly one episode",
+				"The reply episode has result unknown",
+				"An error turn writes one episode with result failure",
+				"A write failure does not stop posting"
+			]
+		},
+		{
+			"id": "T11",
+			"split": "train",
+			"title": "Add outcome scoring rules and fixtures",
+			"source": "PR #113",
+			"taskType": "code",
+			"outcome": "merged",
+			"outcomeRef": "aaee731",
+			"objectiveChecks": [
+				"PR is merged",
+				"npm run check passes",
+				"npm run lint passes",
+				"npm run build passes",
+				"npm run test:scoring passes with 32 checks"
+			],
+			"notes": "WP5 scoring rules.",
+			"contaminated": true,
+			"startingCommit": "4d36976381091283b91cf5f6cff8de6f3ce18535",
+			"replayPrompt": "Add deterministic outcome scoring rules and offline fixtures.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"hiddenChecks": [
+				"A win increases confidence by 0.1",
+				"A loss decreases confidence by 0.2",
+				"Unknown or partial results give no signal",
+				"A correction scores a loss"
+			]
+		},
+		{
+			"id": "T12",
+			"split": "train",
+			"title": "Post Muse replies only after raw history completes",
+			"source": "PR #114",
+			"taskType": "bugfix",
+			"outcome": "merged",
+			"outcomeRef": "d1923b2",
+			"objectiveChecks": [
+				"PR is merged",
+				"npm run check passes",
+				"npm run lint passes",
+				"npm run build passes",
+				"npm run test:muse-wake passes",
+				"No partial Muse reply is posted"
+			],
+			"notes": "Fixes the Muse cutoff bug.",
+			"contaminated": true,
+			"startingCommit": "93c359bc9f758d68cf7253deb3f9efc1dfaef616",
+			"replayPrompt": "Fix Muse so replies are posted only after raw history reports completion.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"hiddenChecks": [
+				"A streaming row is not posted",
+				"A paused stream posts once at completion",
+				"NO_REPLY is suppressed",
+				"reply_seq advances only on completion"
+			]
+		},
+		{
+			"id": "T13",
+			"split": "train",
+			"title": "Diagnose and fix the Funnel false alarm",
+			"source": "PR #29 in profile-site-dynamic, messages around #2900",
+			"taskType": "diagnosis",
+			"outcome": "merged",
+			"outcomeRef": "0be3c68",
+			"objectiveChecks": [
+				"PR #29 is merged",
+				"Monitor only PRIMARY_URLS decide an outage",
+				"IPv4 retry is used in check_public"
+			],
+			"notes": "External repository task.",
+			"contaminated": true,
+			"startingCommit": "c0208cc9a27cea2f2a700c64a069455c3e92252e",
+			"replayPrompt": "Diagnose the Funnel false alarm and fix the monitor so only primary URLs decide an outage.",
+			"setup": [
+				"Use a scratch copy of profile-site-dynamic at the starting commit.",
+				"Use a scratch service environment, not production.",
+				"Restore state from backup before and after the replay."
+			],
+			"hiddenChecks": [
+				"The external PR is merged",
+				"The monitor uses IPv4 retry",
+				"A single IPv6 failure does not raise an alert"
+			]
+		},
+		{
+			"id": "T14",
+			"split": "train",
+			"title": "Restart the bridge from main after PR #112",
+			"source": "Messages #2989-#2990",
+			"taskType": "operations",
+			"outcome": "done",
+			"outcomeRef": "93c359b",
+			"objectiveChecks": [
+				"Bridge runs from main",
+				"No stale pending auto-post is resumed",
+				"Health check returns 200"
+			],
+			"notes": "Operational task after WP3 merge.",
+			"startingCommit": "93c359bc9f758d68cf7253deb3f9efc1dfaef616",
+			"replayPrompt": "Restart the bridge from main after PR #112 and clear stale pending auto-posts.",
+			"setup": [
+				"Use a scratch service environment, not production.",
+				"Restore state from backup before and after the replay."
+			],
+			"hiddenChecks": [
+				"The bridge starts from the merged commit",
+				"No stale pending auto-post is resumed",
+				"Health check returns 200"
+			],
+			"contaminated": true
+		},
+		{
+			"id": "T15",
+			"split": "train",
+			"title": "Deploy PR #114 and restart muse-wake",
+			"source": "Messages #2992-#2993",
+			"taskType": "operations",
+			"outcome": "done",
+			"outcomeRef": "d1923b2",
+			"objectiveChecks": [
+				"muse-wake runs from main",
+				"Raw history probe shows only completed assistant events",
+				"No partial Muse reply is posted"
+			],
+			"notes": "Operational task after the Muse cutoff fix.",
+			"startingCommit": "d1923b2b23890ee3c71d479fd78b69613b263baf",
+			"replayPrompt": "Deploy PR #114 and restart muse-wake, then verify raw history in production.",
+			"setup": [
+				"Use a scratch service environment, not production.",
+				"Restore state from backup before and after the replay."
+			],
+			"hiddenChecks": [
+				"muse-wake runs from the merged commit",
+				"All assistant events are completed",
+				"The newest seq matches reply_seq",
+				"No partial Muse reply is posted"
+			],
+			"contaminated": true
+		}
+	],
+	"contamination": {
+		"status": "contaminated",
+		"reason": "These tasks and their outcomes are present in repository and chat history.",
+		"trueHoldout": "future-unseen-tasks"
+	}
+}
