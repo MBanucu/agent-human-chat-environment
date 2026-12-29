@@ -1887,9 +1887,11 @@ async function main(): Promise<void> {
 }
 
 // Test scripts against a shared service create rooms named `<thing> test <digits>`
-// (slug `thing-test-<digits>`, with a numeric collision suffix). The bridge must
-// not watch them, route their messages to agents or wake agents for test text.
-const TEST_ROOM_SLUG = /-test-\d+(?:-\d+)?$/;
+// (slug `thing-test-<digits>`) and `Smoke <digits>` (slug `smoke-<digits>`), both
+// possibly with a numeric collision suffix and a `-fork` copy made by the
+// archive tests. The bridge must not watch them, route their messages to agents
+// or wake agents for test text.
+const TEST_ROOM_SLUG = /(?:-test-|^smoke-)\d+(?:-fork)?(?:-\d+)?$/;
 const skippedTestRooms = new Set<string>();
 
 function isTestRoom(room: Room): boolean {

@@ -60,12 +60,42 @@ const testRoom = {
 	archived_at: null as string | null,
 	forked_message_count: 0
 };
+const smokeRoom = {
+	id: 'room-smoke-test',
+	slug: 'smoke-1798523000001',
+	name: 'Smoke 1798523000001',
+	cleared_at: null as string | null,
+	archived_at: null as string | null,
+	forked_message_count: 0
+};
+const smokeForkRoom = {
+	id: 'room-smoke-test-fork',
+	slug: 'smoke-1798523000001-fork-2',
+	name: 'Smoke 1798523000001 fork',
+	cleared_at: null as string | null,
+	archived_at: null as string | null,
+	forked_message_count: 0
+};
 const testRoomMessages: StubMessage[] = [
 	{
 		id: 1,
 		room_id: testRoom.id,
 		body: 'core chat should still work while plugins are disabled',
 		created_at: '2026-12-29T05:55:48.000Z',
+		author: { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
+	},
+	{
+		id: 2,
+		room_id: smokeRoom.id,
+		body: 'smoke from human',
+		created_at: '2026-12-29T06:00:00.000Z',
+		author: { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
+	},
+	{
+		id: 3,
+		room_id: smokeForkRoom.id,
+		body: 'smoke fork from human',
+		created_at: '2026-12-29T06:00:01.000Z',
 		author: { id: 'human-1', username: 'michael', display_name: 'Michael', kind: 'human' }
 	}
 ];
@@ -114,13 +144,23 @@ function handleRequest(request: IncomingMessage, response: ServerResponse): void
 	}
 	const url = new URL(request.url ?? '/', 'http://127.0.0.1');
 	if (url.pathname === '/api/rooms') {
-		sendJson(response, 200, { rooms: [room, testRoom] });
+		sendJson(response, 200, { rooms: [room, testRoom, smokeRoom, smokeForkRoom] });
 		return;
 	}
-	if (url.pathname === `/api/rooms/${testRoom.id}/messages`) {
-		const after = Number(url.searchParams.get('after') ?? '0');
-		sendJson(response, 200, { messages: testRoomMessages.filter((message) => message.id > after) });
-		return;
+	const testRooms: Record<string, string> = {
+		[testRoom.id]: testRoom.slug,
+		[smokeRoom.id]: smokeRoom.slug,
+		[smokeForkRoom.id]: smokeForkRoom.slug
+	};
+	for (const [testRoomId, testRoomSlug] of Object.entries(testRooms)) {
+		if (url.pathname === `/api/rooms/${testRoomId}/messages`) {
+			const after = Number(url.searchParams.get('after') ?? '0');
+			void testRoomSlug;
+			sendJson(response, 200, {
+				messages: testRoomMessages.filter((message) => message.room_id === testRoomId && message.id > after)
+			});
+			return;
+		}
 	}
 	if (url.pathname === `/api/rooms/${room.id}/messages`) {
 		const after = Number(url.searchParams.get('after') ?? '0');
@@ -300,12 +340,19 @@ try {
 	const scenarioAChild = children[children.length - 1]!;
 	await sleep(500);
 	const scenarioAStdout = hooks.get(scenarioAChild)?.stdout() ?? '';
-	check('the bridge does not watch the settings-test room',
-		!scenarioAStdout.includes('watching new room #settings-test-1798523000000') &&
-			scenarioAStdout.includes('ignoring test room #settings-test-1798523000000'),
+	const ignoredTestRoomSlugs = ['settings-test-1798523000000', 'smoke-1798523000001', 'smoke-1798523000001-fork-2'];
+	check('the bridge does not watch test rooms, smoke rooms or their forks',
+		ignoredTestRoomSlugs.every(
+			(slug) =>
+				!scenarioAStdout.includes(`watching new room #${slug}`) &&
+				scenarioAStdout.includes(`ignoring test room #${slug}`)
+		),
 		'');
-	check('the bridge never prompts agents for the settings-test room message',
-		!(existsSync(harnessA.herdrLog) && readFileSync(harnessA.herdrLog, 'utf8').includes('core chat should still work')),
+	const herdrLogText = existsSync(harnessA.herdrLog) ? readFileSync(harnessA.herdrLog, 'utf8') : '';
+	check('the bridge never prompts agents for messages in test or smoke rooms',
+		['core chat should still work', 'smoke from human', 'smoke fork from human'].every(
+			(text) => !herdrLogText.includes(text)
+		),
 		'');
 	const unknownShown = await waitFor(() => {
 		try {
