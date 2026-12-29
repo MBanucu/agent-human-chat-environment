@@ -61,6 +61,7 @@ import { RecoveryManager, resolveRecoveryDir } from './lib/session-recovery.ts';
 import {
 	activeExplicitState,
 	allAgentsIdle,
+	clearExplicitState,
 	decideIdlePoll,
 	effectiveAgentState,
 	idlePollPayload,
@@ -1337,6 +1338,18 @@ async function pollRoom(room: Room): Promise<void> {
 			} else if (message.author.kind === 'human' || (!notice && !progress)) {
 				const current = externalTurns.get(key);
 				if (current?.state !== 'working') {
+					// Inference wins over a self-reported idle: new room activity
+					// clears an explicit idle override so the agent cannot read
+					// idle for the whole override TTL while the room is active.
+					const active = activeExplicitState(
+						loadExplicitStates(AGENT_STATE_FILE),
+						extra,
+						Date.now()
+					);
+					if (active?.state === 'idle') {
+						clearExplicitState(AGENT_STATE_FILE, extra);
+						log(`cleared explicit idle override for ${extra} after new room activity`);
+					}
 					externalTurns.set(key, { state: 'working', startedAt: Date.now(), roomSlug: room.slug });
 				}
 			}

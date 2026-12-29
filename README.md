@@ -599,10 +599,13 @@ join is the baseline and only newer messages are unread.
   bridge-generated progress block or gateway notice); `idle` at once on that
   agent's next non-progress post; and `unknown` again if no end is seen within
   `CHAT_BRIDGE_EXTERNAL_WORKING_CAP_MS` (default 900000 = 15 min). Missing or
-  unknown roster entries never count as idle, and an explicit
-  waiting/blocked/idle override from `state-set` takes precedence. While the
-  room is active the extra agents read as working most of the time, so the idle
-  poll fires mostly during real silence. The effective
+  unknown roster entries never count as idle. An explicit waiting or blocked
+  override from `state-set` takes precedence, but an explicit idle override is
+  dropped when a new room message starts the agent again, so inference wins
+  over a self-reported idle. The inferred turn map is global, not per room: a
+  message in any room starts the timer, which is fine while only `general` is
+  active. While the room is active the extra agents read as working most of the
+  time, so the idle poll fires mostly during real silence. The effective
   state is written to `agent-state.json` next to the bridge state file
   (override with `CHAT_AGENT_STATE`). Agents can set a self-reported `waiting`
   or `blocked` override with `agent-chat.ts state-set <agent>

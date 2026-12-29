@@ -397,6 +397,31 @@ try {
 	check('no idle poll is created while an extra agent is working or unknown', postedPolls.length === 0, `polls=${postedPolls.length}`);
 	await stopBridge(children[children.length - 1]!);
 
+	// Scenario E: inferred start clears a self-reported idle override.
+	const harnessE = setupHarness('e', 1200);
+	setExplicitState(harnessE.stateFile, 'hermes', 'idle', '');
+	setExplicitState(harnessE.stateFile, 'muse', 'idle', '');
+	postedPolls = [];
+	messages = [];
+	nextMessageId = 1;
+	seededPolls = [];
+	await startBridge('scenario E');
+	const initiallyIdle = await waitFor(() => {
+		const agents = loadAgentStates(join(root, 'e', 'agent-state.json')).agents;
+		return agents.hermes?.state === 'idle' && agents.muse?.state === 'idle';
+	}, 2000, 'explicit idle shown');
+	check('explicit idle overrides are shown before any activity', initiallyIdle);
+	await sleep(200);
+	addHumanMessage('Question for Hermes');
+	const clearedByInference = await waitFor(() => {
+		const agents = loadAgentStates(join(root, 'e', 'agent-state.json')).agents;
+		return agents.hermes?.state === 'working' && agents.muse?.state === 'working';
+	}, 3000, 'inferred start clears idle');
+	check('a human message clears the explicit idle override and starts inferred working', clearedByInference);
+	await sleep(1600);
+	check('no idle poll fires after the inferred start cleared explicit idle', postedPolls.length === 0, `polls=${postedPolls.length}`);
+	await stopBridge(children[children.length - 1]!);
+
 	check('no bridge test stdout reported a fatal error',
 		children.every((child) => !(hooks.get(child)?.stderr() ?? '').includes('bridge fatal')));
 } finally {
