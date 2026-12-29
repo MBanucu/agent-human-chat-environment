@@ -14,10 +14,12 @@ import {
 	formatStateTable,
 	idlePollPayload,
 	isPollOpen,
+	loadAgentSignals,
 	loadAgentStates,
 	loadExplicitStates,
 	resolveAgentStateFile,
 	resolveOverridesFile,
+	resolveSignalsDir,
 	saveAgentStates,
 	setExplicitState
 } from './lib/agent-state.ts';
@@ -42,6 +44,17 @@ try {
 		resolveAgentStateFile({ CHAT_BRIDGE_STATE: '/tmp/x/bridge-state.json' }, '/home/test') === '/tmp/x/agent-state.json');
 	check('overrides file is a sibling of the state file',
 		resolveOverridesFile(stateFile) === join(root, 'agent-state-overrides.json'));
+	check('signals directory is a sibling of the state file',
+		resolveSignalsDir(stateFile) === join(root, 'agent-state-signals'));
+	const signalsDir = resolveSignalsDir(stateFile);
+	mkdirSync(signalsDir, { recursive: true, mode: 0o700 });
+	writeFileSync(join(signalsDir, 'hermes.json'), JSON.stringify({ state: 'working', task: 'processing a chat turn', updated_at: '2026-12-29T04:00:00.000Z' }), { mode: 0o600 });
+	writeFileSync(join(signalsDir, 'muse.json'), JSON.stringify({ state: 'idle', task: '', updated_at: '2026-12-29T04:00:00.000Z' }), { mode: 0o600 });
+	writeFileSync(join(signalsDir, 'bad.json'), JSON.stringify({ state: 'sleeping', task: 'x', updated_at: '2026-12-29T04:00:00.000Z' }), { mode: 0o600 });
+	const signals = loadAgentSignals(stateFile);
+	check('runtime working signal is read back', signals.agents.hermes?.state === 'working' && signals.agents.hermes?.task === 'processing a chat turn');
+	check('runtime idle signal is read back', signals.agents.muse?.state === 'idle');
+	check('invalid runtime signal is ignored', signals.agents.bad === undefined);
 
 	// Effective state derivation.
 	check('working wins over idle', effectiveAgentState(true, null) === 'working');

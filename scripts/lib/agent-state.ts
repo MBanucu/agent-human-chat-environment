@@ -1,7 +1,7 @@
 // Shared agent-state file for the chat bridge and the agent-chat CLI.
 // The bridge derives idle/working automatically and writes the effective state
 // file. Agents set only the explicit waiting/blocked overrides through the CLI.
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -63,6 +63,54 @@ export function isExternalAgentName(name: string, env: NodeJS.ProcessEnv = proce
 
 export function resolveOverridesFile(stateFile: string): string {
 	return stateFile.replace(/\.json$/i, '') + '-overrides.json';
+}
+
+export type AgentRuntimeSignal = {
+	state: 'idle' | 'working';
+	task: string;
+	updated_at: string;
+};
+
+export type AgentSignalFile = {
+	updated_at: string;
+	agents: Record<string, AgentRuntimeSignal>;
+};
+
+export function resolveSignalsDir(stateFile: string): string {
+	return stateFile.replace(/\.json$/i, '') + '-signals';
+}
+
+// A runtime signal is a real start/finish notification from an agent's own
+// processing loop (for example the Hermes gateway hooks or the Muse wake
+// service). It is not inferred from room traffic. Each writer owns one JSON
+// file named <agent>.json in the signals directory, so two gateways never
+// clobber each other's entry.
+export function loadAgentSignals(stateFile: string): AgentSignalFile {
+	const dir = resolveSignalsDir(stateFile);
+	const now = new Date().toISOString();
+	const agents: Record<string, AgentRuntimeSignal> = {};
+	let updatedAt = now;
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter((name) => name.endsWith('.json'));
+	} catch {
+		names = [];
+	}
+	for (const file of names) {
+		const raw = readJsonFile<Record<string, unknown>>(join(dir, file));
+		if (!raw) continue;
+		const state = raw.state;
+		if (state !== 'idle' && state !== 'working') continue;
+		const name = file.slice(0, -'.json'.length);
+		const timestamp = typeof raw.updated_at === 'string' ? raw.updated_at : now;
+		agents[name] = {
+			state,
+			task: typeof raw.task === 'string' ? raw.task.trim().slice(0, AGENT_TASK_MAX) : '',
+			updated_at: timestamp
+		};
+		if (timestamp > updatedAt) updatedAt = timestamp;
+	}
+	return { updated_at: updatedAt, agents };
 }
 
 function readJsonFile<T>(path: string): T | null {

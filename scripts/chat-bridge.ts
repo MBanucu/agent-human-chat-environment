@@ -65,6 +65,7 @@ import {
 	effectiveAgentState,
 	idlePollPayload,
 	isPollOpen,
+	loadAgentSignals,
 	loadAgentStates,
 	loadExplicitStates,
 	saveAgentStates,
@@ -1553,6 +1554,7 @@ function workingTaskFor(name: string): string | null {
 function refreshAgentStates(now = Date.now()): void {
 	const existing = loadAgentStates(AGENT_STATE_FILE);
 	const overrides = loadExplicitStates(AGENT_STATE_FILE);
+	const signals = loadAgentSignals(AGENT_STATE_FILE);
 	let changed = false;
 	let anyWorking = false;
 	const updatedAt = new Date(now).toISOString();
@@ -1572,6 +1574,14 @@ function refreshAgentStates(now = Date.now()): void {
 			} else if (working) {
 				task = workingTaskFor(name);
 			}
+		} else if (override && (override.state === 'waiting' || override.state === 'blocked')) {
+			state = override.state;
+			task = override.task;
+		} else if (signals.agents[name]) {
+			const signal = signals.agents[name];
+			state = signal.state;
+			task = signal.state === 'working' && signal.task ? signal.task : null;
+			if (signal.state === 'working') working = true;
 		} else if (override) {
 			state = override.state;
 			task = override.state === 'idle' ? null : override.task;
