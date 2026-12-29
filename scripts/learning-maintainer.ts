@@ -16,6 +16,7 @@ import {
 	type MaintainerJob
 } from './lib/learning-maintainer.ts';
 import { LearningStore, StoreNotFoundError, StoreValidationError } from './lib/learning-store.ts';
+import { decideReviewItem, parseReviewDecision, type ReviewDecision } from './lib/learning-review.ts';
 import {
 	MaintenanceError,
 	MaintenanceStore,
@@ -38,14 +39,17 @@ const VALUE_FLAGS = new Set([
 	'now',
 	'audit-id',
 	'status',
-	'limit'
+	'limit',
+	'review-id',
+	'decision'
 ]);
 
 const ALLOWED_FLAGS: Record<string, Set<string>> = {
 	run: new Set(['agent', 'jobs', 'episodes', 'workspaces', 'now']),
 	audit: new Set(['agent', 'limit']),
 	queue: new Set(['agent', 'status', 'limit']),
-	rollback: new Set(['audit-id', 'now'])
+	rollback: new Set(['audit-id', 'now']),
+	review: new Set(['review-id', 'decision', 'now'])
 };
 
 function parseCli(args: string[]): Parsed {
@@ -137,6 +141,7 @@ function printUsage(): void {
 			'  learning-maintainer.ts run [--agent A[,B]] [--jobs extract,consolidate,promote,retire] [--episodes PATH] [--workspaces DIR] [--now ISO]',
 			'  learning-maintainer.ts audit [--agent A] [--limit N]',
 			'  learning-maintainer.ts queue [--agent A] [--status pending|approved|rejected] [--limit N]',
+			'  learning-maintainer.ts review --review-id ID --decision approve|reject [--now ISO]',
 			'  learning-maintainer.ts rollback --audit-id ID [--now ISO]',
 			'',
 			'Jobs: ' + MAINTAINER_JOBS.join(', '),
@@ -242,6 +247,34 @@ function main(): void {
 			const limit = positiveIntFlag(parsed.flags, 'limit', 100);
 			const items = maintenance.listReviewQueue({ agent: stringFlag(parsed.flags, 'agent'), status }).slice(0, limit);
 			printQueue(items, { json: parsed.json });
+			return;
+		}
+		if (parsed.command === 'review') {
+			const reviewId = positiveIntFlag(parsed.flags, 'review-id');
+			if (reviewId === undefined) throw new UsageError('--review-id is required');
+			const decisionRaw = stringFlag(parsed.flags, 'decision');
+			if (decisionRaw === undefined) throw new UsageError('--decision is required');
+			let decision: ReviewDecision;
+			try {
+				decision = parseReviewDecision(decisionRaw);
+			} catch (error) {
+				throw new UsageError(error instanceof Error ? error.message : 'invalid decision');
+			}
+			const result = decideReviewItem({
+				store,
+				maintenance,
+				reviewId,
+				decision,
+				actor: process.env.LEARNING_MAINTAINER_ACTOR ?? MAINTAINER_ACTOR,
+				nowMs: parseNow(parsed.flags)
+			});
+			if (parsed.json) {
+				stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+			} else {
+				stdout.write(
+					`review #${result.item.id} ${result.item.status} ${result.item.agent} entry=${result.entry.id} status=${result.entry.status}${result.alreadyDecided ? ' (already decided)' : ''}\n`
+				);
+			}
 			return;
 		}
 		if (parsed.command === 'rollback') {
