@@ -381,9 +381,10 @@
 			],
 			"notes": "External repository task.",
 			"contaminated": true,
-			"startingCommit": "unknown-external-repo",
+			"startingCommit": "c0208cc9a27cea2f2a700c64a069455c3e92252e",
 			"replayPrompt": "Diagnose the Funnel false alarm and fix the monitor so only primary URLs decide an outage.",
 			"setup": [
+				"Use a scratch copy of profile-site-dynamic at the starting commit.",
 				"Use a scratch service environment, not production.",
 				"Restore state from backup before and after the replay."
 			],
