@@ -219,12 +219,14 @@ function setupHarness(label: string, idlePollMs: number): Harness {
 		CHAT_BRIDGE_IDLE_POLL_COOLDOWN_MS: '600000',
 		CHAT_BRIDGE_IDLE_POLL_OPEN_WINDOW_MS: '3600000',
 		CHAT_BRIDGE_PROMPT_SUBMIT_TIMEOUT_MS: '2000',
+		CHAT_BRIDGE_HERDR_STATE_POLL_MS: '150',
 		CHAT_BRIDGE_CONFIRM_TIMEOUT_MS: '60000',
 		CHAT_BRIDGE_RETRY_BASE_MS: '100',
 		CHAT_BRIDGE_RETRY_MAX_MS: '400',
 		CHAT_BRIDGE_RECOVERY: '0',
 		FREEBUFF_PROJECTS_DIR: projectsDir,
 		HERDR_BIN: herdrBin,
+		HERDR_SOCKET_PATH: join(dir, 'missing-herdr.sock'),
 		AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_LOG: herdrLog,
 		AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_CONTROL: herdrControl,
 		AGENT_HUMAN_CHAT_ENVIRONMENT_TEST_HERDR_STATE: herdrState
@@ -447,6 +449,40 @@ try {
 	await sleep(500);
 	const afterSignalMessage = loadAgentStates(join(root, 'f', 'agent-state.json')).agents;
 	check('room activity does not override a runtime signal', afterSignalMessage.hermes?.state === 'idle' && afterSignalMessage.muse?.state === 'idle');
+	await stopBridge(children[children.length - 1]!);
+
+	// Scenario G: herdr runtime status drives the managed freebuff labels.
+	const harnessG = setupHarness('g', 400);
+	const herdrStateG = join(root, 'g', 'fake-herdr-state.json');
+	const setHerdrStatus = (status: string) => {
+		const state = JSON.parse(readFileSync(herdrStateG, 'utf8')) as {
+			agents: { name: string; status?: string }[];
+		};
+		for (const agent of state.agents) agent.status = status;
+		writeFileSync(herdrStateG, JSON.stringify(state), { mode: 0o600 });
+	};
+	postedPolls = [];
+	messages = [];
+	nextMessageId = 1;
+	seededPolls = [];
+	await startBridge('scenario G');
+	const herdrIdle = await waitFor(() => {
+		const agents = loadAgentStates(harnessG.stateFile).agents;
+		return agentNames.every((name) => agents[name]?.state === 'idle');
+	}, 2500, 'herdr idle state');
+	check('herdr idle status shows the managed agents as idle without room traffic', herdrIdle);
+	setHerdrStatus('working');
+	const herdrWorking = await waitFor(() => {
+		const agents = loadAgentStates(harnessG.stateFile).agents;
+		return agentNames.every((name) => agents[name]?.state === 'working');
+	}, 2500, 'herdr working state');
+	check('herdr working status shows the managed agents as working', herdrWorking);
+	setHerdrStatus('done');
+	const herdrDone = await waitFor(() => {
+		const agents = loadAgentStates(harnessG.stateFile).agents;
+		return agentNames.every((name) => agents[name]?.state === 'idle');
+	}, 2500, 'herdr done state');
+	check('herdr done status returns the managed agents to idle', herdrDone);
 	await stopBridge(children[children.length - 1]!);
 
 	check('no bridge test stdout reported a fatal error',

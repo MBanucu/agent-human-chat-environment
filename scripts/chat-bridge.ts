@@ -57,6 +57,13 @@ import {
 	type FreebuffPromptBaseline,
 	type FreebuffSessionBaseline
 } from './lib/freebuff-session.ts';
+import {
+	freebuffAgentActivity,
+	HerdrStateSubscription,
+	parseHerdrAgentList,
+	resolveHerdrSocketPath,
+	type HerdrAgentSnapshot
+} from './lib/herdr-state.ts';
 import { RecoveryManager, resolveRecoveryDir } from './lib/session-recovery.ts';
 import {
 	activeExplicitState,
@@ -111,6 +118,13 @@ const RECOVERY_MAX_SIGNAL_AGE_MS = Number(process.env.CHAT_BRIDGE_RECOVERY_MAX_S
 const RECOVERY_MAX_FRESH_RUNS = Number(process.env.CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS ?? 1);
 const AGENT_STATE_FILE =
 	process.env.CHAT_AGENT_STATE?.trim() || join(dirname(STATE_FILE), 'agent-state.json');
+// herdr is the runtime-state authority for the managed freebuff agents: the
+// label is working while herdr shows the agent working/running and idle while
+// herdr shows it idle/ready. Bridge bookkeeping is only the fallback when herdr
+// has no entry or no readable status.
+const HERDR_STATE_ENABLED = process.env.CHAT_BRIDGE_HERDR_STATE !== '0';
+// Fallback snapshot refresh interval; the event subscription keeps state live.
+const HERDR_STATE_POLL_MS = Number(process.env.CHAT_BRIDGE_HERDR_STATE_POLL_MS ?? 2000);
 const IDLE_POLL_ENABLED = process.env.CHAT_BRIDGE_IDLE_POLL !== '0';
 const IDLE_POLL_MS = Number(process.env.CHAT_BRIDGE_IDLE_POLL_MS ?? 300000);
 const IDLE_POLL_COOLDOWN_MS = Number(process.env.CHAT_BRIDGE_IDLE_POLL_COOLDOWN_MS ?? 6 * 60 * 60 * 1000);
@@ -216,6 +230,12 @@ const lastRooms = new Map<string, { roomId: string; roomSlug: string }>();
 const activeAutoPosts = new Set<string>();
 const agentLastActive = new Map<string, string>();
 const effectiveStates: Record<string, AgentStateRecord> = {};
+// Latest herdr snapshot per pane id, refreshed from `herdr agent list` and kept
+// current by the events.subscribe stream.
+let herdrSnapshots = new Map<string, HerdrAgentSnapshot>();
+let herdrSubscription: HerdrStateSubscription | null = null;
+let herdrSubscribedPanes = '';
+let herdrRefreshInFlight = false;
 const roomActivity = new Map<string, { lastHumanMessageId: number; lastAgentMessageId: number }>();
 const lastIdlePollAt = new Map<string, number>();
 const idleSinceByRoom = new Map<string, number | null>();
@@ -1562,6 +1582,61 @@ function workingTaskFor(name: string): string | null {
 	return activeAutoPosts.has(name) ? 'finishing a reply' : null;
 }
 
+function herdrSnapshotFor(name: string): HerdrAgentSnapshot | undefined {
+	for (const snapshot of herdrSnapshots.values()) {
+		if (snapshot.name === name) return snapshot;
+	}
+	return undefined;
+}
+
+function startHerdrSubscriptionIfNeeded(): void {
+	if (!HERDR_STATE_ENABLED) return;
+	const signature = [...herdrSnapshots.values()]
+		.map((snapshot) => snapshot.paneId)
+		.sort()
+		.join(',');
+	if (herdrSubscription && signature === herdrSubscribedPanes) return;
+	herdrSubscription?.stop();
+	herdrSubscribedPanes = signature;
+	herdrSubscription = new HerdrStateSubscription(resolveHerdrSocketPath(), {
+		paneIds: () => [...herdrSnapshots.values()].map((snapshot) => snapshot.paneId),
+		onReady: () => {
+			void refreshHerdrSnapshots();
+		},
+		onDisconnected: () => {
+			herdrSubscribedPanes = '';
+		},
+		onEvent: (event) => {
+			const snapshot = herdrSnapshots.get(event.paneId);
+			if (!snapshot) return;
+			herdrSnapshots.set(event.paneId, {
+				...snapshot,
+				...(event.type === 'status' ? { status: event.status } : { phase: event.phase })
+			});
+		},
+		log
+	});
+	herdrSubscription.start();
+}
+
+async function refreshHerdrSnapshots(): Promise<void> {
+	if (!HERDR_STATE_ENABLED || herdrRefreshInFlight) return;
+	herdrRefreshInFlight = true;
+	try {
+		const result = await run(HERDR_BIN, ['agent', 'list'], PROMPT_SUBMIT_TIMEOUT_MS);
+		if (result.ok) {
+			const snapshots = new Map<string, HerdrAgentSnapshot>();
+			for (const snapshot of parseHerdrAgentList(result.stdout)) {
+				snapshots.set(snapshot.paneId, snapshot);
+			}
+			herdrSnapshots = snapshots;
+		}
+		startHerdrSubscriptionIfNeeded();
+	} finally {
+		herdrRefreshInFlight = false;
+	}
+}
+
 function refreshAgentStates(now = Date.now()): void {
 	const existing = loadAgentStates(AGENT_STATE_FILE);
 	const overrides = loadExplicitStates(AGENT_STATE_FILE);
@@ -1578,12 +1653,26 @@ function refreshAgentStates(now = Date.now()): void {
 		let task: string | null = null;
 		let working = false;
 		if (managed) {
-			working = agentIsWorking(name);
-			state = effectiveAgentState(working, override);
-			if (state === 'waiting' || state === 'blocked') {
-				task = override?.task ?? null;
-			} else if (working) {
-				task = workingTaskFor(name);
+			const activity = freebuffAgentActivity(herdrSnapshotFor(name));
+			if (activity.state === 'unknown') {
+				// No herdr measurement: fall back to bridge bookkeeping.
+				working = agentIsWorking(name);
+				state = effectiveAgentState(working, override);
+				if (state === 'waiting' || state === 'blocked') {
+					task = override?.task ?? null;
+				} else if (working) {
+					task = workingTaskFor(name);
+				}
+			} else if (activity.state === 'working') {
+				working = true;
+				state = effectiveAgentState(true, override);
+				task = state === 'working' ? (workingTaskFor(name) ?? activity.task) : override?.task ?? null;
+			} else if (override && (override.state === 'waiting' || override.state === 'blocked')) {
+				state = override.state;
+				task = override.task;
+			} else {
+				state = activity.state;
+				task = activity.task;
 			}
 		} else if (override && (override.state === 'waiting' || override.state === 'blocked')) {
 			state = override.state;
@@ -1744,6 +1833,19 @@ async function main(): Promise<void> {
 	saveState();
 	clearForRooms(rooms);
 	resumePendingAutoPosts();
+	if (HERDR_STATE_ENABLED) {
+		try {
+			await refreshHerdrSnapshots();
+		} catch (error: unknown) {
+			log(`herdr state refresh error: ${errorMessage(error)}`);
+		}
+		const herdrRefreshTimer = setInterval(() => {
+			void refreshHerdrSnapshots().catch((error: unknown) => {
+				log(`herdr state refresh error: ${errorMessage(error)}`);
+			});
+		}, HERDR_STATE_POLL_MS);
+		herdrRefreshTimer.unref?.();
+	}
 	log(`bridge started rooms=${rooms.map((room) => `#${room.slug}`).join(',')} agents=${agents.join(',')}`);
 	for (;;) {
 		refreshAgents();

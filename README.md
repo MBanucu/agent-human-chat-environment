@@ -593,8 +593,20 @@ join is the baseline and only newer messages are unread.
   stuck on a revoked token. A submission result carrying `agent_prompt_stalled`
   is treated as delivered, because freebuff panes can stay reported as `idle` by
   herdr while the agent is answering.
-  Agent state: the bridge derives `working` (an accepted prompt or an active
-  auto-post job) and `idle` for every managed agent, and carries the extra
+  Agent state: for every managed freebuff agent the bridge reads the runtime
+  state from herdr: `working` while herdr shows the pane agent as
+  `working`/`running` (and the turn phase is `accepted`/`running`), `idle`
+  while herdr shows `idle`/`ready`/`done`, and `blocked` while herdr shows
+  `blocked`. The bridge seeds the state from `herdr agent list`, keeps it live
+  through herdr's `events.subscribe` socket (`pane.agent_status_changed` and
+  `pane.agent_turn_event`), and re-reads the snapshot every
+  `CHAT_BRIDGE_HERDR_STATE_POLL_MS` (default 2000) as a fallback. When herdr
+  has no entry or no readable status for the agent, the label falls back to
+  bridge bookkeeping: `working` for an accepted prompt or an active auto-post
+  job, `idle` otherwise; `unknown` never counts as idle. Explicit
+  `waiting`/`blocked` overrides still win over the herdr state. Set
+  `CHAT_BRIDGE_HERDR_STATE=0` to disable the herdr source. The bridge also
+  carries the extra
   room agents from `CHAT_BRIDGE_EXTRA_AGENTS` (default `hermes,muse`) in the
   same state file so the all-idle check uses the full room roster. Extra agents
   have no herdr pane here and the bridge has no other measurement of their
