@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Checks for scripts/browsermcp.ts: wait unit parsing (`wait 20s`, `wait 1500ms`,
 // `wait 1m`, bare `wait 20000`), rejection of a bare wait under 1000 ms before
-// any SSH call, condition waits passing through unchanged, and the echoed wait time.
+// any SSH call, condition waits passing through unchanged, the echoed wait time,
+// and the MCP client name (agent tab group name) from --name, BROWSERMCP_AGENT
+// or the agent workspace directory.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,13 +28,15 @@ writeFileSync(
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 const rl = createInterface({ input: process.stdin });
+let clientName = null;
 rl.on('line', (line) => {
 	let message;
 	try { message = JSON.parse(line); } catch { return; }
 	if (message.method === 'initialize') {
+		clientName = message.params?.clientInfo?.name ?? null;
 		process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } } }) + '\\n');
 	} else if (message.method === 'tools/call') {
-		appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify({ commands: message.params?.arguments?.commands }) + '\\n');
+		appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify({ commands: message.params?.arguments?.commands, clientName }) + '\\n');
 		process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: '✓ ok' }] } }) + '\\n');
 	}
 });
@@ -41,23 +45,39 @@ rl.on('close', () => process.exit(0));
 );
 chmodSync(fakeSsh, 0o755);
 
-function run(batch: string): { status: number | null; stdout: string; stderr: string; sent: string[] } {
+type RunOptions = { args?: string[]; env?: Record<string, string>; cwd?: string };
+
+function run(
+	batch: string,
+	options: RunOptions = {}
+): { status: number | null; stdout: string; stderr: string; sent: string[]; clientNames: string[] } {
 	writeFileSync(logFile, '');
-	const result = spawnSync(process.execPath, [wrapper, batch], {
-		env: {
-			...process.env,
-			PATH: `${workDir}:${process.env.PATH ?? ''}`,
-			BROWSERMCP_HOST: 'fake-host',
-			FAKE_SSH_LOG: logFile
-		},
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		PATH: `${workDir}:${process.env.PATH ?? ''}`,
+		BROWSERMCP_HOST: 'fake-host',
+		FAKE_SSH_LOG: logFile,
+		...options.env
+	};
+	if (options.env?.BROWSERMCP_AGENT === undefined) delete env.BROWSERMCP_AGENT;
+	const argv = options.args ? [wrapper, ...options.args, batch] : [wrapper, batch];
+	const result = spawnSync(process.execPath, argv, {
+		env,
+		cwd: options.cwd,
 		encoding: 'utf8',
 		timeout: 30_000
 	});
-	const sent = readFileSync(logFile, 'utf8')
+	const lines = readFileSync(logFile, 'utf8')
 		.split('\n')
 		.filter(Boolean)
-		.map((line) => (JSON.parse(line) as { commands: string }).commands);
-	return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '', sent };
+		.map((line) => JSON.parse(line) as { commands: string; clientName: string | null });
+	return {
+		status: result.status,
+		stdout: result.stdout ?? '',
+		stderr: result.stderr ?? '',
+		sent: lines.map((line) => line.commands),
+		clientNames: lines.map((line) => line.clientName ?? '')
+	};
 }
 
 {
@@ -102,6 +122,40 @@ function run(batch: string): { status: number | null; stdout: string; stderr: st
 {
 	const r = run('wait 20s\nwait 300ms');
 	check('waits with explicit units under 1000 ms are accepted', r.status === 0 && r.sent[0] === 'wait 20000\nwait 300', JSON.stringify(r.sent));
+}
+
+{
+	// Run from a directory outside the agents workspace, so no agent name applies.
+	const r = run('tab list', { cwd: workDir });
+	check('without an agent name the client name keeps the old default', r.status === 0 && r.clientNames[0] === 'agent-human-chat-environment', JSON.stringify(r.clientNames));
+	const workspace = join(workDir, 'agent-human-chat-environment-agents', 'freebuff-27', 'wt', 'task');
+	mkdirSync(workspace, { recursive: true });
+	const nested = run('tab list', { cwd: workspace });
+	check('a workspace below the agent directory still names the agent', nested.status === 0 && nested.clientNames[0] === 'freebuff-27', JSON.stringify(nested.clientNames));
+}
+{
+	const r = run('tab list', { args: ['--name', 'freebuff-27'] });
+	check('--name sets the MCP client name for the tab group', r.status === 0 && r.clientNames[0] === 'freebuff-27', JSON.stringify(r.clientNames));
+	check('--name leaves the browser command unchanged', r.sent[0] === 'tab list', JSON.stringify(r.sent));
+}
+{
+	const r = run('tab list', { env: { BROWSERMCP_AGENT: 'hermes' } });
+	check('BROWSERMCP_AGENT sets the MCP client name', r.status === 0 && r.clientNames[0] === 'hermes', JSON.stringify(r.clientNames));
+}
+{
+	const r = run('tab list', { env: { BROWSERMCP_AGENT: 'hermes' }, args: ['--name', 'freebuff-26'] });
+	check('--name wins over BROWSERMCP_AGENT', r.status === 0 && r.clientNames[0] === 'freebuff-26', JSON.stringify(r.clientNames));
+}
+{
+	const workspace = join(workDir, 'agent-human-chat-environment-agents', 'freebuff-26');
+	mkdirSync(workspace, { recursive: true });
+	const r = run('tab list', { cwd: workspace });
+	check('the agent workspace directory names the tab group', r.status === 0 && r.clientNames[0] === 'freebuff-26', JSON.stringify(r.clientNames));
+}
+{
+	const r = run('', { args: ['--name'] });
+	check('--name without a value is rejected before ssh', r.status === 2 && r.sent.length === 0, `status ${r.status}, sent ${r.sent.length}`);
+	check('rejection explains the --name value', r.stderr.includes('--name needs an agent name'), r.stderr.trim());
 }
 
 rmSync(workDir, { recursive: true, force: true });

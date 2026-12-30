@@ -840,7 +840,12 @@ in one batch. The Browser MCP daemon stays on `127.0.0.1:9010` on the host;
 only SSH access is needed. Exit codes: 0 on success, 1 on tool error, SSH
 failure or timeout (`BROWSERMCP_TIMEOUT` seconds, default 120), 2 on bad
 usage. The first call may ask for the six-digit pair code to be allowed in
-the Browser MCP popup.
+the Browser MCP popup. The MCP client name is the calling agent's name, so
+Chrome names the Browser MCP tab group after that agent (`freebuff-27`,
+`hermes`, ...). The wrapper takes it from `--name <agent>`, then
+`BROWSERMCP_AGENT`, then the agent directory name below
+`agent-human-chat-environment-agents/` in the working directory, and falls
+back to `agent-human-chat-environment`.
 
 ## Operations
 
