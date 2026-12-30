@@ -309,6 +309,12 @@ try {
 		parsedAgents?.[0]?.workspaceId === 'wK' && parsedAgents?.[0]?.cwd === '/w'
 	);
 	check('footer parses the displayed model', parseFooterModel(' DeepSeek V4 • High · /model to change') === 'DeepSeek V4');
+	check(
+		'footer with no bullet parses the model from a middle-dot separator line',
+		parseFooterModel(
+			' DeepSeek V4.1 Flash Efficient · ~/workspace/agent-human-chat-environment-agents/freebuff-27 · /model to change · Chat: New chat'
+		) === 'DeepSeek V4.1 Flash Efficient'
+	);
 	const keyChoice = resolveRecoveryModel('m-61c26317cc', MODEL_OPTIONS);
 	check(
 		'a catalog key launches by display name and accepts key, compiled id and name',
@@ -451,6 +457,14 @@ try {
 			setup: (h) => {
 				h.freshSession = { sessionId: 'fresh-session', model: null, runs: 0 };
 				h.footer = ' Solar Pro 4 • High · /model to change · Chat: New chat';
+			},
+			expected: 'footer'
+		},
+		{
+			name: 'idle session no-bullet footer model mismatch',
+			setup: (h) => {
+				h.freshSession = { sessionId: 'fresh-session', model: null, runs: 0 };
+				h.footer = ' Solar Pro 4 · ~/workspace/agent-human-chat-environment-agents/freebuff-1 · /model to change · Chat: New chat';
 			},
 			expected: 'footer'
 		},
@@ -754,6 +768,31 @@ try {
 			check(
 				'an idle fresh session with no model in its log yet launches by display name and passes verification by its footer',
 				started && prompted && state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
+				JSON.stringify({ logs: state.logs, calls: state.calls.map((entry) => entry.args.join(' ')) })
+			);
+		} finally {
+			rmSync(caseDir, { recursive: true, force: true });
+		}
+	}
+	{
+		const caseDir = mkdtempSync(join(tmpdir(), 'recovery-idle-nobullet-'));
+		try {
+			const state = createState([pending(2)]);
+			// Live idle footers separate fields only with `·` (no reasoning-effort
+			// segment), as the failed recoveries on 2026-12-29 showed.
+			state.freshSession = { sessionId: 'fresh-session', model: null, runs: 0 };
+			state.footer =
+				' DeepSeek V4.1 Flash Efficient · ~/workspace/agent-human-chat-environment-agents/freebuff-1 · /model to change · Chat: New chat';
+			writeSignal(caseDir, signal({ model: 'm-61c26317cc' }));
+			const manager = managerFor(state, caseDir, { maxSignalAgeMs: 6000 });
+			await manager.poll();
+			await manager.waitForIdle();
+			const prompted = state.calls.some((entry) =>
+				entry.args.join(' ').startsWith('agent prompt freebuff-1 HANDOVER for @freebuff-1')
+			);
+			check(
+				'an idle fresh session whose footer has no bullet passes verification by the model before the first middle dot',
+				prompted && state.resets.length === 1 && !manager.isRecovering('freebuff-1') && state.alerts.length === 0,
 				JSON.stringify({ logs: state.logs, calls: state.calls.map((entry) => entry.args.join(' ')) })
 			);
 		} finally {

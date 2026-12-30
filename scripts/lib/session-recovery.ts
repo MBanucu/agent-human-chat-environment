@@ -329,7 +329,11 @@ export function resolveRecoveryModel(
 export function parseFooterModel(paneText: string): string | null {
 	for (const line of paneText.split(/\r?\n/)) {
 		if (!line.includes('/model to change')) continue;
-		const segment = line.split('•')[0].trim().replace(/^[│|]\s*/, '').trim();
+		// The footer uses `•` before the reasoning effort when it shows one
+		// (`DeepSeek V4 • High · /model to change`) and only `·` separators
+		// on an idle session (`DeepSeek V4.1 Flash Efficient · ~/ws · /model
+		// to change`). The model is the first segment in both forms.
+		const segment = line.split(/[•·]/)[0].trim().replace(/^[│|]\s*/, '').trim();
 		if (segment) return segment;
 	}
 	return null;
