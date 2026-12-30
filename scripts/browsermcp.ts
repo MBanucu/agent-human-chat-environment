@@ -5,19 +5,58 @@
 //   node scripts/browsermcp.ts tab list
 //   node scripts/browsermcp.ts "goto https://example.com"
 //   node scripts/browsermcp.ts $'tab list\nget text'
+//   node scripts/browsermcp.ts --name freebuff-27 tab list
 // Environment:
 //   BROWSERMCP_HOST      ssh destination of the machine that runs Chrome (default: nixos)
 //   BROWSERMCP_TIMEOUT   timeout in seconds (default: 120)
+//   BROWSERMCP_AGENT     MCP client name; Chrome names the tab group after it
 import { spawn } from 'node:child_process';
 
 const host = process.env.BROWSERMCP_HOST ?? 'nixos';
 const timeoutSeconds = Number(process.env.BROWSERMCP_TIMEOUT ?? '120');
+
+// Chrome and the Browser MCP extension group the tabs opened by a client under
+// the MCP client name from the initialize request. Use the calling agent's name
+// so each agent gets its own named group instead of one shared group.
+const DEFAULT_CLIENT_NAME = 'agent-human-chat-environment';
+const AGENTS_DIR_NAME = 'agent-human-chat-environment-agents';
+const AGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{1,30}$/;
+
+function normalizeClientName(value: string | undefined): string | null {
+	const name = (value ?? '').trim();
+	if (!name) return null;
+	return name.slice(0, 60);
+}
+
+// An agent runs the wrapper from its own workspace below the agents directory,
+// for example .../agent-human-chat-environment-agents/freebuff-27.
+function clientNameFromWorkspace(cwd: string): string | null {
+	const parts = cwd.split(/[\\/]+/).filter(Boolean);
+	const index = parts.lastIndexOf(AGENTS_DIR_NAME);
+	if (index < 0) return null;
+	const name = parts[index + 1] ?? '';
+	return AGENT_NAME_PATTERN.test(name) ? name : null;
+}
+
+function resolveClientName(
+	explicitName: string | null,
+	env: NodeJS.ProcessEnv,
+	cwd: string
+): string {
+	return (
+		normalizeClientName(explicitName ?? undefined) ??
+		normalizeClientName(env.BROWSERMCP_AGENT) ??
+		clientNameFromWorkspace(cwd) ??
+		DEFAULT_CLIENT_NAME
+	);
+}
 
 function usage(): void {
 	const lines = [
 		'Usage:',
 		'  browsermcp.ts <command>            run one Browser MCP command line',
 		'  browsermcp.ts <command1>\\n<command2>   run several lines in one batch',
+		'  browsermcp.ts --name <agent> <command>   set the MCP client name (default: workspace agent name)',
 		'',
 		'Examples:',
 		'  browsermcp.ts tab list',
@@ -88,7 +127,19 @@ function formatWait(ms: number): string {
 	return `${ms} ms`;
 }
 
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+let explicitClientName: string | null = null;
+let args = rawArgs;
+if (rawArgs[0] === '--name') {
+	const value = rawArgs[1]?.trim() ?? '';
+	if (!value || value.startsWith('-')) {
+		console.error('browsermcp: --name needs an agent name, for example --name freebuff-27');
+		process.exit(2);
+	}
+	explicitClientName = value;
+	args = rawArgs.slice(2);
+}
+const clientName = resolveClientName(explicitClientName, process.env, process.cwd());
 if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
 	usage();
 	process.exit(args.length === 0 ? 2 : 0);
@@ -211,7 +262,7 @@ async function main(): Promise<void> {
 	const init = await request(1, 'initialize', {
 		protocolVersion: '2025-06-18',
 		capabilities: {},
-		clientInfo: { name: 'agent-human-chat-environment', version: '0.1.0' }
+		clientInfo: { name: clientName, version: '0.1.0' }
 	});
 	if (init.error) {
 		finish(1, `browsermcp: initialize failed: ${init.error.message ?? JSON.stringify(init.error)}`);
