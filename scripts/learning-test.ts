@@ -179,6 +179,70 @@ try {
 	invalidAgentError = error;
 }
 check('invalid agent names are rejected', invalidAgentError instanceof StoreValidationError);
+
+// --- Recall query hardening checks ---
+const recallBank = 'recall-hardening-test';
+const lessonConfidence = store.remember(recallBank, {
+	text:
+		'The learning maintainer stores extracted candidates below confidence 0.7 in the private agent bank as candidate memories and places them in the review queue; only after approval does a candidate become active.',
+	kind: 'lesson',
+	source: 'pr:#201'
+});
+const lessonCli = store.remember(recallBank, {
+	text:
+		'In agent-human-chat-environment CLI scripts, parse value-taking options with args.includes(flag) before take(flag); hasFlag removes only the flag token and leaves the value unreachable.',
+	kind: 'lesson',
+	source: 'pr:#124'
+});
+store.remember(recallBank, {
+	text: 'Check raw PR diffs before merging and run npm run verify',
+	kind: 'lesson',
+	source: 'pr:#101'
+});
+const weakMatch = store.remember(recallBank, {
+	text: 'A branch review note',
+	kind: 'observation',
+	source: 'room:general#1'
+});
+check(
+	'stopword-only query returns no memories',
+	store.recall(recallBank, 'what is the and for should we').length === 0 &&
+		store.recall(recallBank, 'bitte und der die das ist mit von zu').length === 0
+);
+check(
+	'short terms and stopwords do not create matches',
+	store.recall(recallBank, 'it is on the pr to do it').length === 0
+);
+for (const unrelatedQuery of [
+	'What is the weather forecast for Karlsruhe tomorrow?',
+	'What is the boiling point of water at 2,000 metres?',
+	'How do I resize a PNG before attaching it to a chat message?'
+]) {
+	const hits = store.recall(recallBank, unrelatedQuery);
+	check(
+		`unrelated query exposes no memories: ${unrelatedQuery}`,
+		hits.length === 0,
+		JSON.stringify(hits.map((entry) => entry.id))
+	);
+}
+const confidenceHits = store.recall(
+	recallBank,
+	'A new extraction has confidence 0.55. Should it go straight into my MEMORY.md core?'
+);
+check(
+	'relevant query still recalls the target memory',
+	confidenceHits.length === 1 && confidenceHits[0]!.id === lessonConfidence.id,
+	JSON.stringify(confidenceHits.map((entry) => entry.id))
+);
+const cliHits = store.recall(
+	recallBank,
+	'Our TypeScript CLI parses a --branch option with hasFlag and then take; the value is missing. What is the bug?'
+);
+check(
+	'a strong multi-term match drops weaker single-term candidates',
+	cliHits.length === 1 && cliHits[0]!.id === lessonCli.id && !cliHits.some((entry) => entry.id === weakMatch.id),
+	JSON.stringify(cliHits.map((entry) => entry.id))
+);
 store.close();
 
 // --- CLI helper checks ---
