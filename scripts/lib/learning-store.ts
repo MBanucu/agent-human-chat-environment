@@ -361,7 +361,47 @@ function isUniqueConstraintError(error: unknown): boolean {
 	return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
 }
 
-function buildFtsQuery(query: string): string {
+// Function words plus words that are generic in this chat/learning corpus (they
+// match almost every query or every memory and add no retrieval signal).
+const RECALL_STOPWORDS = new Set([
+	// English function words
+	'a', 'about', 'after', 'again', 'all', 'also', 'an', 'and', 'any', 'are', 'as', 'at', 'be',
+	'because', 'been', 'before', 'being', 'between', 'both', 'but', 'by', 'can', 'could', 'did',
+	'do', 'does', 'doing', 'for', 'from', 'had', 'has', 'have', 'having', 'he', 'her', 'here',
+	'hers', 'him', 'his', 'how', 'i', 'if', 'in', 'into', 'is', 'it', 'its', 'just', 'me', 'more',
+	'most', 'my', 'new', 'no', 'nor', 'not', 'of', 'on', 'once', 'only', 'or', 'other', 'our', 'out',
+	'over', 'own', 'please', 'same', 'she', 'should', 'so', 'some', 'such', 'than', 'that', 'the',
+	'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'to', 'too',
+	'under', 'until', 'up', 'very', 'was', 'we', 'were', 'what', 'when', 'where', 'which', 'while',
+	'who', 'whom', 'why', 'will', 'with', 'would', 'you', 'your',
+	// German function words
+	'aber', 'auch', 'bei', 'bitte', 'dann', 'das', 'dass', 'dem', 'den', 'der', 'des', 'die',
+	'dies', 'diese', 'dieser', 'doch', 'dort', 'ein', 'eine', 'einem', 'einen', 'einer', 'eines',
+	'es', 'für', 'hat', 'habe', 'haben', 'hier', 'ich', 'ihr', 'ihre', 'im', 'in', 'ist', 'kann',
+	'können', 'man', 'mein', 'meine', 'mit', 'muss', 'müssen', 'nach', 'nicht', 'noch', 'nur',
+	'ob', 'oder', 'schon', 'sein', 'seine', 'sich', 'sie', 'sind', 'so', 'soll', 'sollen', 'über',
+	'und', 'uns', 'unser', 'unter', 'vom', 'von', 'vor', 'war', 'waren', 'was', 'welche', 'welcher',
+	'wenn', 'wer', 'wie', 'wird', 'werden', 'wo', 'zu', 'zum', 'zur',
+	// High-frequency words in this chat/corpus
+	'agent', 'agents', 'chat', 'freebuff', 'hermes', 'memory', 'memories', 'message', 'messages',
+	'room', 'rooms'
+]);
+const RECALL_MIN_MATCH_RATIO = 0.6;
+const RECALL_CANDIDATE_POOL = 200;
+
+type RecallQuery = {
+	terms: string[];
+	ftsQuery: string;
+};
+
+function tokenizeRecallText(text: string): string[] {
+	return (text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter((word) => word.length > 0);
+}
+
+// Build the lexical query from informative terms only. Returns null when the
+// query has no informative terms (for example only stopwords), so recall can
+// return an explicit no-match instead of matching every memory.
+function buildRecallQuery(query: string): RecallQuery | null {
 	const trimmed = query.trim();
 	if (!trimmed) {
 		throw new StoreValidationError('recall requires a non-empty query');
@@ -369,11 +409,32 @@ function buildFtsQuery(query: string): string {
 	if (trimmed.length > MAX_QUERY_LENGTH) {
 		throw new StoreValidationError(`recall query must be at most ${MAX_QUERY_LENGTH} characters`);
 	}
-	const terms = trimmed.match(/[\p{L}\p{N}_-]+/gu);
-	if (!terms || terms.length === 0) {
+	if (!/[\p{L}\p{N}]/u.test(trimmed)) {
 		throw new StoreValidationError('recall query must contain at least one letter or number');
 	}
-	return terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' OR ');
+	const terms: string[] = [];
+	const seen = new Set<string>();
+	for (const word of tokenizeRecallText(trimmed)) {
+		if (word.length < 3) continue;
+		if (RECALL_STOPWORDS.has(word)) continue;
+		if (seen.has(word)) continue;
+		seen.add(word);
+		terms.push(word);
+	}
+	if (terms.length === 0) return null;
+	return {
+		terms,
+		ftsQuery: terms.map((term) => `"${term.replace(/"/g, '""')}"`).join(' OR ')
+	};
+}
+
+function countMatchedTerms(terms: string[], entry: MemoryEntry): number {
+	const tokens = new Set(tokenizeRecallText(`${entry.text} ${entry.source}`));
+	let matched = 0;
+	for (const term of terms) {
+		if (tokens.has(term)) matched += 1;
+	}
+	return matched;
 }
 
 export class LearningStore {
@@ -667,14 +728,16 @@ export class LearningStore {
 	): MemoryEntry[] {
 		const limit = validateLimit(options.limit ?? DEFAULT_LIMIT);
 		const kind = options.kind === undefined ? null : validateKind(options.kind);
-		const ftsQuery = buildFtsQuery(query);
-		const bindings: Array<string | number> = [ftsQuery, bankId];
+		const parsed = buildRecallQuery(query);
+		if (!parsed) return [];
+		const bindings: Array<string | number> = [parsed.ftsQuery, bankId];
 		let kindFilter = '';
 		if (kind) {
 			kindFilter = ' AND m.kind = ?';
 			bindings.push(kind);
 		}
-		bindings.push(limit);
+		const poolLimit = Math.min(Math.max(limit * 5, 50), RECALL_CANDIDATE_POOL);
+		bindings.push(poolLimit);
 		const rows = this.db
 			.prepare(
 				`SELECT m.*
@@ -685,7 +748,20 @@ export class LearningStore {
 				 LIMIT ?`
 			)
 			.all(...bindings);
-		return rows.map(rowToEntry);
+		const scored = rows
+			.map(rowToEntry)
+			.map((entry, index) => ({ entry, index, matched: countMatchedTerms(parsed.terms, entry) }))
+			.filter((candidate) => candidate.matched > 0);
+		if (scored.length === 0) return [];
+		// Keep only entries that match a meaningful share of the best match. This
+		// drops single generic term hits when a stronger multi-term match exists.
+		const bestMatched = Math.max(...scored.map((candidate) => candidate.matched));
+		const minMatched = Math.max(1, Math.ceil(bestMatched * RECALL_MIN_MATCH_RATIO));
+		return scored
+			.filter((candidate) => candidate.matched >= minMatched)
+			.sort((a, b) => b.matched - a.matched || a.index - b.index)
+			.slice(0, limit)
+			.map((candidate) => candidate.entry);
 	}
 
 	get(agent: string, id: string): MemoryEntry | null {

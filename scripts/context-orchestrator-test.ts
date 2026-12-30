@@ -155,7 +155,7 @@ try {
 				shadowManifest.mode === 'shadow' &&
 				shadowManifest.injected === false &&
 				shadowManifest.memoryIds.includes(matching.id) &&
-				shadowManifest.memoryIds.includes(second.id) &&
+				!shadowManifest.memoryIds.includes(second.id) &&
 				!shadowManifest.memoryIds.includes(candidate.id) &&
 				!shadowManifest.memoryIds.includes(otherAgent.id) &&
 				shadowManifest.citations.every((citation) => citation.id && citation.source) &&

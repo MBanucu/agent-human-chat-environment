@@ -39,6 +39,18 @@ Required memory fields follow the harness architecture: `id`, `bankId`, `kind`
 `confidence`, `status`, validity timestamps, supersede links, use/win/loss
 counters, creator and audit timestamps.
 
+## Recall query hardening
+
+Recall builds its FTS5 query only from informative terms: common English and
+German stopwords, one- and two-character terms, and generic chat/corpus words
+(for example `chat`, `message`, `memory`) are removed. A query with no
+informative terms returns an explicit empty result instead of matching every
+memory. Among the candidates, recall keeps only entries that match a meaningful
+share of the best match (currently at least 60% of the best matched-term count,
+minimum one term), then applies the requested `limit`. This drops single
+generic term hits when a stronger multi-term match exists. Unrelated queries
+such as weather, boiling point, or image resize return no memories.
+
 ## Hermes core is read-only
 
 `learning.ts core` and the `learning_core` MCP tool read `MEMORY.md` and
