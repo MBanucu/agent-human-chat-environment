@@ -722,7 +722,8 @@ join is the baseline and only newer messages are unread.
   verifies the fresh agent is on the new pane, in the preserved workspace, has
   a new session log with at most
   `CHAT_BRIDGE_RECOVERY_MAX_FRESH_RUNS` (default 1) runs, a visible model
-  footer whose display name matches the resolved model, a session-log model
+  footer whose display name matches the resolved model (the model is the
+  footer text before the first `•` or `·` separator), a session-log model
   that matches the resolved model by catalog key, compiled id (`fbm1...`) or
   display name when the log already has one (an idle fresh session writes
   its model only after its first prompt, and the handover prompt is sent after
