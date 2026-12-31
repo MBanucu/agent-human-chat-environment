@@ -216,15 +216,23 @@ writeRecord(unknownDir, 'ZZ', 'baseline', { taskSuccess: 1, tokens: 10 });
 const ru = run(['report', unknownDir, '--task-set', splitSetPath]);
 check('report rejects record not in task set', ru.status === 1 && ru.stderr.includes('task ZZ is not in task set'), ru.stderr.trim());
 
-// 5. gate: passing run.
-const gatePass = run(['gate', splitDir, '--task-set', splitSetPath]);
+// 5. gate: passing run (all records complete, baseline solves, full token data).
+const passDir = join(workDir, 'pass-runs');
+mkdirSync(passDir, { recursive: true });
+writeRecord(passDir, 'A', 'baseline', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(passDir, 'A', 'shadow', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(passDir, 'A', 'learn', { taskSuccess: 1, tokens: 110, wrongMemoryIncidents: 0 });
+writeRecord(passDir, 'B', 'baseline', { taskSuccess: 1, tokens: 200, wrongMemoryIncidents: 0 });
+writeRecord(passDir, 'B', 'shadow', { taskSuccess: 1, tokens: 200, wrongMemoryIncidents: 0 });
+writeRecord(passDir, 'B', 'learn', { taskSuccess: 1, tokens: 220, wrongMemoryIncidents: 0 });
+const gatePass = run(['gate', passDir, '--task-set', splitSetPath]);
 check(
-	'gate passes when learn matches or beats baseline within cost ratio',
+	'gate passes when all records are complete and within the cost ratio',
 	gatePass.status === 0 &&
+		gatePass.stdout.includes('PASS train has complete replay records') &&
+		gatePass.stdout.includes('PASS holdout has complete replay records') &&
 		gatePass.stdout.includes('PASS train taskSuccess no regression') &&
-		gatePass.stdout.includes('PASS holdout taskSuccess no regression') &&
-		gatePass.stdout.includes('PASS train costPerSolvedTask within 1.2x baseline') &&
-		gatePass.stdout.includes('SKIP holdout costPerSolvedTask (tokens metric missing)') &&
+		gatePass.stdout.includes('PASS holdout costPerSolvedTask within 1.2x baseline') &&
 		gatePass.stdout.includes('PASS gate split-test'),
 	gatePass.stderr || (gatePass.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ') ?? '')
 );
@@ -291,12 +299,53 @@ const gateNoHoldout = run(['gate', noHoldoutRuns, '--task-set', splitSetPath]);
 check(
 	'gate fails when holdout has no complete records',
 	gateNoHoldout.status === 1 &&
-		gateNoHoldout.stdout.includes('FAIL holdout has complete replay records') &&
-		!gateNoHoldout.stdout.includes('SKIP'),
+		gateNoHoldout.stdout.includes('FAIL holdout has complete replay records'),
 	gateNoHoldout.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ')
 );
 
-// 5f. gate: missing tokens metric skips cost but reports it.
+// 5f. gate: a partial split fails even when the recorded subset looks perfect.
+const twoTaskSetPath = writeTaskSet(
+	workDir,
+	'two-task-set.json',
+	[
+		{ id: 'A', split: 'train', title: 'A', outcome: 'ok', startingCommit: 'abc' },
+		{ id: 'C', split: 'train', title: 'C', outcome: 'ok', startingCommit: 'abc' },
+		{ id: 'B', split: 'holdout', title: 'B', outcome: 'ok', startingCommit: 'abc' }
+	],
+	{ setId: 'two-task-test' }
+);
+const partialDir = join(workDir, 'partial-runs');
+mkdirSync(partialDir, { recursive: true });
+for (const mode of MODES) {
+	writeRecord(partialDir, 'A', mode, { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+	writeRecord(partialDir, 'B', mode, { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+}
+const gatePartial = run(['gate', partialDir, '--task-set', twoTaskSetPath]);
+check(
+	'gate fails on a partial split (1/2 train tasks recorded)',
+	gatePartial.status === 1 &&
+		gatePartial.stdout.includes('FAIL train has complete replay records') &&
+		gatePartial.stdout.includes('1/2 tasks have baseline, shadow and learn records'),
+	gatePartial.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ')
+);
+
+// 5g. gate: a harness that solves zero tasks fails.
+const zeroDir = join(workDir, 'zero-runs');
+mkdirSync(zeroDir, { recursive: true });
+for (const mode of MODES) {
+	writeRecord(zeroDir, 'A', mode, { taskSuccess: 0, tokens: 100, wrongMemoryIncidents: 0 });
+	writeRecord(zeroDir, 'B', mode, { taskSuccess: 0, tokens: 100, wrongMemoryIncidents: 0 });
+}
+const gateZero = run(['gate', zeroDir, '--task-set', splitSetPath]);
+check(
+	'gate fails when baseline and learn solve zero tasks',
+	gateZero.status === 1 &&
+		gateZero.stdout.includes('FAIL train baseline solves at least one task') &&
+		gateZero.stdout.includes('FAIL holdout baseline solves at least one task'),
+	gateZero.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ')
+);
+
+// 5h. gate: missing tokens data fails the cost gate (no silent pass).
 const noTokensDir = join(workDir, 'notokens-runs');
 mkdirSync(noTokensDir, { recursive: true });
 for (const mode of MODES) {
@@ -305,11 +354,39 @@ for (const mode of MODES) {
 }
 const gateNoTokens = run(['gate', noTokensDir, '--task-set', splitSetPath]);
 check(
-	'gate reports skipped cost when tokens are missing',
-	gateNoTokens.status === 0 &&
-		gateNoTokens.stdout.includes('SKIP train costPerSolvedTask (tokens metric missing)') &&
-		gateNoTokens.stdout.includes('SKIP holdout costPerSolvedTask (tokens metric missing)'),
-	gateNoTokens.stderr
+	'gate fails when tokens are missing',
+	gateNoTokens.status === 1 &&
+		gateNoTokens.stdout.includes('FAIL train costPerSolvedTask recorded for baseline and learn') &&
+		!gateNoTokens.stdout.includes('SKIP'),
+	gateNoTokens.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ')
+);
+
+// 5i. partial token data does not understate cost and fails the gate.
+const partialTokensDir = join(workDir, 'partialtokens-runs');
+mkdirSync(partialTokensDir, { recursive: true });
+writeRecord(partialTokensDir, 'A', 'baseline', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'A', 'shadow', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'A', 'learn', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'C', 'baseline', { taskSuccess: 1, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'C', 'shadow', { taskSuccess: 1, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'C', 'learn', { taskSuccess: 1, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'B', 'baseline', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'B', 'shadow', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+writeRecord(partialTokensDir, 'B', 'learn', { taskSuccess: 1, tokens: 100, wrongMemoryIncidents: 0 });
+const reportPartial = run(['report', partialTokensDir, '--task-set', twoTaskSetPath]);
+check(
+	'report shows n/a cost when token data is partial',
+	reportPartial.status === 0 &&
+		reportPartial.stdout.includes('[train] costPerSolvedTask tokens baseline=n/a shadow=n/a learn=n/a') &&
+		reportPartial.stdout.includes('[holdout] costPerSolvedTask tokens baseline=100 shadow=100 learn=100'),
+	reportPartial.stderr || (reportPartial.stdout.split('\n').find((l) => l.startsWith('[train] cost')) ?? '')
+);
+const gatePartialTokens = run(['gate', partialTokensDir, '--task-set', twoTaskSetPath]);
+check(
+	'gate fails when token data is partial (does not understate cost)',
+	gatePartialTokens.status === 1 &&
+		gatePartialTokens.stdout.includes('FAIL train costPerSolvedTask recorded for baseline and learn'),
+	gatePartialTokens.stdout.split('\n').filter((l) => l.startsWith('FAIL')).join(' | ')
 );
 
 if (failed) {

@@ -76,15 +76,18 @@ With `--task-set` it also prints one section per split (`[train]`, `[holdout]`)
 and fails on a run record for a task that is not in the task set.
 
 `gate` is the regression gate for a candidate harness change. For each split it
-requires at least one task with baseline, shadow and learn records, then checks:
+requires a baseline, shadow and learn record for **every** task in that split
+(a partial split fails), then checks:
 
+- baseline solves at least one task (0 vs 0 is no signal and fails);
 - learn succeeds on at least as many tasks as baseline;
-- learn cost per solved task is at most `N` times baseline (default `1.2`);
-  a split where token data is missing prints `SKIP` for the cost check;
+- cost per solved task is recorded on every baseline and learn record (partial
+  or missing `tokens` data fails; `report` shows `n/a` instead of a partial
+  number), and learn cost is at most `N` times baseline (default `1.2`);
 - learn records zero wrong-memory incidents.
 
-The gate exits 1 on any failure. A split with no complete records always fails,
-so a missing holdout cannot pass the gate.
+The gate exits 1 on any failure. A split with missing or partial records always
+fails, so a missing holdout cannot pass the gate.
 
 ## Tasks
 

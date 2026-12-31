@@ -284,7 +284,9 @@ function summarize(
 				summary.tokenRecords++;
 			}
 		}
-		if (summary.solved > 0 && summary.tokenRecords > 0) {
+		// Cost per solved task is only meaningful when every record in the
+		// mode carries token data; partial token data would understate it.
+		if (summary.solved > 0 && summary.records > 0 && summary.tokenRecords === summary.records) {
 			summary.costPerSolved = summary.tokens / summary.solved;
 		}
 		result[mode] = summary;
@@ -376,10 +378,12 @@ function cmdGate(runsDir: string, taskSetPath: string, maxCostRatio: number): vo
 			const task = byTask.get(id);
 			return Boolean(task && MODES.every((mode) => task[mode]));
 		});
+		// Every task in the split must have all three mode records. A partial
+		// split would let a bad harness pass on a favourable subset.
 		check(
 			`${split} has complete replay records`,
-			complete.length > 0,
-			complete.length === 0 ? `0 of ${ids.length} tasks have baseline, shadow and learn records` : `${complete.length}/${ids.length} tasks`
+			ids.length > 0 && complete.length === ids.length,
+			`${complete.length}/${ids.length} tasks have baseline, shadow and learn records`
 		);
 		if (complete.length === 0) continue;
 		const pair = new Map<string, Record<string, RunRecord>>();
@@ -387,13 +391,24 @@ function cmdGate(runsDir: string, taskSetPath: string, maxCostRatio: number): vo
 		const summary = summarize(pair, null);
 		const base = summary.baseline as ModeSummary;
 		const learn = summary.learn as ModeSummary;
+		// A split where baseline solves nothing gives no signal; 0 vs 0 must not
+		// count as "no regression".
+		check(
+			`${split} baseline solves at least one task`,
+			base.solved > 0,
+			`baseline ${base.solved}/${complete.length}`
+		);
 		check(
 			`${split} taskSuccess no regression`,
 			learn.solved >= base.solved,
 			`learn ${learn.solved}/${complete.length} vs baseline ${base.solved}/${complete.length}`
 		);
 		if (base.costPerSolved === null || learn.costPerSolved === null) {
-			console.log(`SKIP ${split} costPerSolvedTask (tokens metric missing)`);
+			check(
+				`${split} costPerSolvedTask recorded for baseline and learn`,
+				false,
+				`baseline ${formatCost(base.costPerSolved)}, learn ${formatCost(learn.costPerSolved)} tokens/solved (tokens metric missing on some records)`
+			);
 		} else {
 			const limit = base.costPerSolved * maxCostRatio;
 			check(
