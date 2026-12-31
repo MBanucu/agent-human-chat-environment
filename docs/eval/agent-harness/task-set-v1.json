@@ -18,7 +18,8 @@
 		"Train tasks may be used for tuning prompts, recall, skills and tools.",
 		"Holdout tasks must not be used for tuning; they exist to detect overfitting.",
 		"Each task must be replayed in baseline, shadow and learn mode on a scratch copy.",
-		"No task may touch the live database, service, or production credentials."
+		"No task may touch the live database, service, or production credentials.",
+		"Every replay must run on a scratch copy checked out at the task's startingCommit, never on the PR branch or current main, so holdout prompts and checks stay unseen by the tuned harness."
 	],
 	"tasks": [
 		{
@@ -486,7 +487,7 @@
 			"outcome": "reference-expected",
 			"contaminated": false,
 			"startingCommit": "661b4ea149ef9bb99f82a491e69169ce8d4c97b0",
-			"replayPrompt": "Add a --limit <n> option to scripts/context-status.ts that limits table output to the first n agents, rejects non-positive or non-numeric values with a clear error, and add tests in scripts/context-status-test.ts. Existing tests must keep passing.",
+			"replayPrompt": "Add a --limit <n> option to scripts/context-status.ts that limits table output to the first n agents, rejects non-positive or non-numeric values with a clear error, and extend the existing scripts/context-status-test.ts with checks for the new option. All existing checks must keep passing.",
 			"setup": [
 				"Create a scratch copy of the repository at the starting commit.",
 				"Install dependencies with the project's normal setup.",

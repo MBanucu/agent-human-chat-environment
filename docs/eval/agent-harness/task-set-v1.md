@@ -14,8 +14,10 @@ implemented and the runner exists.
   They exist to detect overfitting.
 - Future unseen tasks are reserved as a further true holdout.
 - Every task must be replayed in baseline, shadow and learn mode.
-- Every replay must run on a scratch copy. It must never touch the live
-  database, service, or production credentials.
+- Every replay must run on a scratch copy checked out at the task's
+  `startingCommit`, never on the PR branch or current main, so holdout task
+  text and checks stay unseen. It must never touch the live database, service,
+  or production credentials.
 - Mode order must be randomized per task.
 - Each task has a starting commit, a replay prompt, setup steps, objective
   checks and hidden checks.
