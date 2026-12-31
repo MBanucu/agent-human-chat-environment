@@ -36,18 +36,34 @@ const log = (o) => appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify(o) + 
 if (args[0] === 'history') {
 	const rows = JSON.parse(readFileSync(process.env.FAKE_HISTORY, 'utf8'));
 	if (args.includes('--raw')) {
-		const chatEvents = rows.map((row) => ({
-			seq: row.seq,
-			event_name: 'message.' + row.role,
-			payload: {
-				role: row.role,
-				message_id: row.message_id,
-				status: row.status ?? 'completed',
-				display_text_ready: row.ready ?? true,
-				display_text: row.text,
-				content: row.text
+		let mutated = false;
+		const chatEvents = rows.map((row) => {
+			let text = row.text;
+			let updatedAt = row.updated_at_ms ?? row.seq * 1000;
+			if (typeof row.full_text === 'string') {
+				if ((row.prefix_reads ?? 0) > 0) {
+					row.prefix_reads -= 1;
+					mutated = true;
+				} else {
+					text = row.full_text;
+					updatedAt = row.full_updated_at_ms ?? updatedAt + 1;
+				}
 			}
-		}));
+			return {
+				seq: row.seq,
+				event_name: 'message.' + row.role,
+				payload: {
+					role: row.role,
+					message_id: row.message_id,
+					status: row.status ?? 'completed',
+					display_text_ready: row.ready ?? true,
+					display_text: text,
+					display_text_updated_at_ms: updatedAt,
+					content: text
+				}
+			};
+		});
+		if (mutated) writeFileSync(process.env.FAKE_HISTORY, JSON.stringify(rows));
 		process.stdout.write(JSON.stringify({ chat_events: chatEvents }));
 	} else {
 		process.stdout.write(JSON.stringify(rows));
@@ -91,7 +107,18 @@ if (!isNokill) {
 chmodSync(fakeCli, 0o755);
 
 type CliRecord = { phase: 'start' | 'end'; t: number; args: string[] };
-type HistoryRow = { seq: number; role: string; message_id: string; text: string; status?: string; ready?: boolean };
+type HistoryRow = {
+	seq: number;
+	role: string;
+	message_id: string;
+	text: string;
+	status?: string;
+	ready?: boolean;
+	updated_at_ms?: number;
+	full_text?: string;
+	full_updated_at_ms?: number;
+	prefix_reads?: number;
+};
 function cliRecords(): CliRecord[] {
 	try {
 		return readFileSync(cliLog, 'utf8')
@@ -474,6 +501,41 @@ try {
 		JSON.stringify(postedBodies.slice(13))
 	);
 
+	// Regression: a completed row can still expose a 10-character streaming
+	// prefix on its first raw-history read before the full text lands at the
+	// same seq. The watcher must not post the prefix; it waits for two reads
+	// that agree on the full text and updated timestamp.
+	{
+		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as HistoryRow[];
+		const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+		rows.push({
+			seq,
+			role: 'assistant',
+			message_id: `prefix-${seq}`,
+			text: 'Michael, I',
+			status: 'completed',
+			ready: true,
+			updated_at_ms: 1_700_000_000_000,
+			full_text: 'I checked the housing records, and the full reply lands at the same sequence.',
+			full_updated_at_ms: 1_700_000_000_500,
+			prefix_reads: 1
+		});
+		writeFileSync(historyFile, JSON.stringify(rows));
+	}
+	check(
+		'completed 10-char prefix is held and the full text at the same seq is posted',
+		await waitFor(() => postedBodies.length === 15, 3000) &&
+			postedBodies[14] === 'I checked the housing records, and the full reply lands at the same sequence.' &&
+			!postedBodies.includes('Michael, I'),
+		JSON.stringify(postedBodies.slice(13))
+	);
+	await sleep(300);
+	check(
+		'prefix regression posts exactly one message',
+		postedBodies.length === 15,
+		JSON.stringify(postedBodies.slice(13))
+	);
+
 	// Shutdown exits promptly even while a Muse turn is still running.
 	endStream();
 	check('reconnects before shutdown check', await waitFor(() => afterValues.length === 4, 5000));
@@ -490,7 +552,7 @@ try {
 	const exited = await waitFor(() => wake !== null && wake.exitCode !== null, 2000);
 	const stopMs = Date.now() - stopAt;
 	check('SIGTERM exits quickly while muse-cli is running', exited && stopMs < 1500, `${stopMs}ms`);
-	check('pending slow reply is not posted after shutdown', postedBodies.length === 14, JSON.stringify(postedBodies));
+	check('pending slow reply is not posted after shutdown', postedBodies.length === 15, JSON.stringify(postedBodies));
 
 	if (failed) {
 		console.error('Muse wake check failed.');
