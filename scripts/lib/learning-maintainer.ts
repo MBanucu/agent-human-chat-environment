@@ -143,10 +143,19 @@ function parseEpisodeLine(raw: string): EpisodeLine | null {
 	}
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
 	const record = parsed as Record<string, unknown>;
-	if (typeof record.id !== 'string' || !record.id.trim()) return null;
 	if (typeof record.agent !== 'string' || !record.agent.trim()) return null;
+	const explicitId = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : null;
+	// Early shadow episodes predate the explicit id field. Their transcript
+	// message id is stable and unique, so older logs remain readable when a
+	// newly discovered agent replays from checkpoint zero.
+	const legacyId =
+		typeof record.transcriptMessageId === 'string' && record.transcriptMessageId.trim()
+			? record.transcriptMessageId.trim()
+			: null;
+	const id = explicitId ?? legacyId;
+	if (!id) return null;
 	return {
-		id: record.id.trim(),
+		id,
 		agent: record.agent.trim(),
 		memoryCandidates: record.memoryCandidates
 	};

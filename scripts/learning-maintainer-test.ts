@@ -148,6 +148,54 @@ try {
 		appended.banks.find((bank) => bank.agent === 'freebuff-26')?.extracted.activeCreated === 1
 	);
 
+	// Legacy shadow episodes without an explicit id are recognized by their
+	// transcript message id, so a new agent replaying from checkpoint zero does
+	// not fail the scheduled run on old lines.
+	const legacyEpisodePath = join(root, 'legacy-episodes.jsonl');
+	writeFileSync(
+		legacyEpisodePath,
+		[
+			JSON.stringify({
+				ts: '2026-12-29T13:30:15.807Z',
+				shadow: true,
+				agent: 'freebuff-28',
+				roomId: 'room_test',
+				roomSlug: 'general',
+				promptMessageId: 1,
+				replyMessageId: 2,
+				transcriptMessageId: 'ai-legacy-1',
+				sessionDir: null,
+				result: 'unknown',
+				memoryIdsUsed: []
+			}),
+			JSON.stringify({
+				id: 'ep-freebuff-28-legacy',
+				agent: 'freebuff-28',
+				memoryCandidates: [
+					{ kind: 'fact', text: 'Legacy episode lines stay readable', source: 'test', confidence: 0.9 }
+				]
+			})
+		].join('\n') + '\n'
+	);
+	const legacyRun = runMaintainer({
+		store,
+		maintenance,
+		agents: ['freebuff-28'],
+		jobs: ['extract'],
+		episodeLogPath: legacyEpisodePath,
+		workspacesDir,
+		nowMs,
+		runId: 'run-legacy'
+	});
+	const legacyBank = legacyRun.banks.find((bank) => bank.agent === 'freebuff-28');
+	check(
+		'legacy episodes without id do not fail extraction for a newly discovered agent',
+		legacyBank?.errors.length === 0 &&
+			legacyBank.extracted.activeCreated === 1 &&
+			store.list('freebuff-28', { status: 'active' }).some((e) => e.text === 'Legacy episode lines stay readable'),
+		legacyBank?.errors.join('; ')
+	);
+
 	// Consolidation merges exact normalized duplicates and is idempotent.
 	const high = store.list('freebuff-26', { status: 'active' }).find((e) => e.text === 'Check raw PR diffs before merging');
 	const duplicate = store.remember('freebuff-26', {
