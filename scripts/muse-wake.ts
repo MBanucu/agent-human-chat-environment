@@ -383,10 +383,16 @@ async function fetchHistory(): Promise<HistoryMessage[] | null> {
 		const messages: HistoryMessage[] = [];
 		for (const item of events) {
 			if (!item || typeof item !== 'object') continue;
-			const event = item as { seq?: unknown; payload?: unknown };
+			const event = item as { seq?: unknown; event_name?: unknown; payload?: unknown };
 			if (typeof event.seq !== 'number' || !event.payload || typeof event.payload !== 'object') continue;
+			// Phase 2 presentation cards (browser tasks, tool cards) are also
+			// projected with role assistant, but carry delta.* event names and
+			// never get status=completed. They are not chat replies and must not
+			// block later assistant messages behind them.
+			if (typeof event.event_name === 'string' && event.event_name !== 'message.assistant') continue;
 				const payload = event.payload as {
 				role?: unknown;
+				kind?: unknown;
 				message_id?: unknown;
 				status?: unknown;
 				display_text_ready?: unknown;
@@ -395,6 +401,7 @@ async function fetchHistory(): Promise<HistoryMessage[] | null> {
 				content?: unknown;
 			};
 			if (payload.role !== 'assistant') continue;
+			if (typeof payload.kind === 'string' && payload.kind !== 'message') continue;
 			const text =
 				typeof payload.display_text === 'string'
 					? payload.display_text
