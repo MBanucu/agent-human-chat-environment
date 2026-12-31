@@ -1190,13 +1190,18 @@ function builtContextBlockFor(name: string, message: Message): string {
 	}
 	if (manifest && !result.manifestError) {
 		const ids = manifest.memoryIds.join(', ') || 'none';
+		const diagnostics = manifest.diagnostics;
 		if (mode === 'shadow') {
 			log(
-				`shadow recall for ${name} with message id ${message.id}: would expose ${manifest.memoryIds.length} memories (${ids}), ${manifest.tokenCount} tokens`
+				`shadow recall for ${name} with message id ${message.id}: would expose ${manifest.memoryIds.length} memories (${ids}), ${manifest.tokenCount} tokens; active=${diagnostics.privateActiveMatches}+${diagnostics.sharedActiveMatches} candidate=${diagnostics.candidateMatches} inactive=${diagnostics.inactiveMatches}`
 			);
 		} else if (result.block) {
 			log(
 				`injected recall context for ${name} with message id ${message.id}: ${manifest.memoryIds.length} memories (${ids}), ${manifest.tokenCount} tokens`
+			);
+		} else {
+			log(
+				`recall empty for ${name} with message id ${message.id}: reason=${manifest.emptyReason ?? 'none'} active=${diagnostics.privateActiveMatches}+${diagnostics.sharedActiveMatches} candidate=${diagnostics.candidateMatches} inactive=${diagnostics.inactiveMatches}`
 			);
 		}
 	}
