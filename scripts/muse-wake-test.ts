@@ -51,11 +51,12 @@ if (args[0] === 'history') {
 			}
 			return {
 				seq: row.seq,
-				event_name: 'message.' + row.role,
+				event_name: row.event_name ?? 'message.' + row.role,
 				payload: {
 					role: row.role,
+					...(row.kind ? { kind: row.kind } : {}),
 					message_id: row.message_id,
-					status: row.status ?? 'completed',
+					status: row.status === undefined ? 'completed' : row.status,
 					display_text_ready: row.ready ?? true,
 					display_text: text,
 					display_text_updated_at_ms: updatedAt,
@@ -112,7 +113,9 @@ type HistoryRow = {
 	role: string;
 	message_id: string;
 	text: string;
-	status?: string;
+	event_name?: string;
+	kind?: string;
+	status?: string | null;
 	ready?: boolean;
 	updated_at_ms?: number;
 	full_text?: string;
@@ -536,6 +539,41 @@ try {
 		JSON.stringify(postedBodies.slice(13))
 	);
 
+	// Regression: a phase 2 presentation card (browser-task card) is projected
+	// with role assistant but no completed status and a delta.* event name.
+	// The watcher must ignore it instead of blocking every later reply.
+	{
+		const rows = JSON.parse(readFileSync(historyFile, 'utf8')) as HistoryRow[];
+		let seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+		rows.push({
+			seq: seq++,
+			role: 'assistant',
+			event_name: 'delta.presentation',
+			kind: 'browser_task',
+			message_id: 'browser-task:tombstone:card:1',
+			text: 'Inspect Muse bridge delivery',
+			status: null,
+			ready: true,
+			updated_at_ms: 1_700_000_001_000
+		});
+		rows.push({
+			seq,
+			role: 'assistant',
+			message_id: `after-card-${seq}`,
+			text: 'reply after presentation card',
+			status: 'completed',
+			ready: true,
+			updated_at_ms: 1_700_000_001_500
+		});
+		writeFileSync(historyFile, JSON.stringify(rows));
+	}
+	check(
+		'presentation card does not block later completed assistant messages',
+		await waitFor(() => postedBodies.length === 16, 3000) &&
+			postedBodies[15] === 'reply after presentation card',
+		JSON.stringify(postedBodies.slice(13))
+	);
+
 	// Shutdown exits promptly even while a Muse turn is still running.
 	endStream();
 	check('reconnects before shutdown check', await waitFor(() => afterValues.length === 4, 5000));
@@ -552,7 +590,7 @@ try {
 	const exited = await waitFor(() => wake !== null && wake.exitCode !== null, 2000);
 	const stopMs = Date.now() - stopAt;
 	check('SIGTERM exits quickly while muse-cli is running', exited && stopMs < 1500, `${stopMs}ms`);
-	check('pending slow reply is not posted after shutdown', postedBodies.length === 15, JSON.stringify(postedBodies));
+	check('pending slow reply is not posted after shutdown', postedBodies.length === 16, JSON.stringify(postedBodies));
 
 	if (failed) {
 		console.error('Muse wake check failed.');
