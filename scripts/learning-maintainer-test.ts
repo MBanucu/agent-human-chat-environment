@@ -212,6 +212,13 @@ try {
 					source: 'agent-reported:file',
 					confidence: 0.99,
 					requiresApproval: true
+				},
+				{
+					kind: 'fact',
+					text: 'x'.repeat(501),
+					source: 'agent-reported:too-long',
+					confidence: 0.9,
+					requiresApproval: true
 				}
 			]
 		}) + '\n'
@@ -232,9 +239,10 @@ try {
 		'auto-extracted MEMORY proposal stays a non-recallable candidate in the review queue',
 		autoRun.banks[0]?.extracted.activeCreated === 0 &&
 			autoRun.banks[0]?.extracted.candidatesQueued === 1 &&
+			autoRun.banks[0]?.extracted.invalid === 1 &&
 			store.list('freebuff-30', { status: 'active' }).length === 0 &&
 			autoEntry?.text === 'The verified checkout is at a concrete path' &&
-			autoEntry.source === 'episode:ep-freebuff-30-m1; agent-reported:file' &&
+			autoEntry.source === 'episode:ep-freebuff-30-m1; agent-cited-source: agent-reported:file' &&
 			autoQueue.length === 1 &&
 			autoQueue[0]?.entryId === autoEntry?.id
 	);

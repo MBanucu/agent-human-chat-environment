@@ -30,16 +30,27 @@ export function parseEpisodeMemoryCandidates(text: string): EpisodeMemoryCandida
 	if (!text) return [];
 	const candidates: EpisodeMemoryCandidate[] = [];
 	const seen = new Set<string>();
+	let fenceMarker: string | null = null;
 	for (const rawLine of text.split(/\r?\n/)) {
 		if (candidates.length >= MAX_EPISODE_MEMORY_CANDIDATES) break;
 		const line = rawLine.trim();
+		const fence = line.match(/^(`{3,}|~{3,})/);
+		if (fence) {
+			const marker = fence[1]?.[0] ?? '';
+			if (fenceMarker === null) fenceMarker = marker;
+			else if (fenceMarker === marker) fenceMarker = null;
+			continue;
+		}
+		if (fenceMarker !== null) continue;
 		if (!line.startsWith(MEMORY_PROPOSAL_MARKER)) continue;
 		const body = line.slice(MEMORY_PROPOSAL_MARKER.length).trim();
 		const parts = body.split('|');
 		if (parts.length < 3 || parts.length > 4) continue;
 		const kind = parts[0]?.trim().toLowerCase();
 		if (!kind || !(MEMORY_KINDS as readonly string[]).includes(kind)) continue;
-		const confidence = Number(parts[1]?.trim());
+		const confidencePart = parts[1]?.trim() ?? '';
+		if (!confidencePart) continue;
+		const confidence = Number(confidencePart);
 		if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) continue;
 		const candidateText = normalizeText(parts[2] ?? '');
 		if (!candidateText || candidateText.length > MAX_MEMORY_CANDIDATE_TEXT_CHARS) continue;

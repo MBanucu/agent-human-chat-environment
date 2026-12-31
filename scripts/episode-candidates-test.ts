@@ -40,6 +40,10 @@ const filtered = parseEpisodeMemoryCandidates(
 		'MEMORY: fact | 0.8 |  | source: test',
 		'MEMORY: fact | 0.8 | Extra field is ignored | source: test | extra',
 		'MEMORY: fact | 0.8 | No source field falls back safely',
+		'MEMORY: fact |  | Blank confidence is ignored | source: test',
+		'```text',
+		'MEMORY: fact | 0.8 | Example inside a fenced code block is ignored | source: test',
+		'```',
 		'Leading text before marker is ignored: MEMORY: fact | 0.8 | not a line start | source: test'
 	].join('\n')
 );

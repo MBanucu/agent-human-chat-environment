@@ -20,6 +20,7 @@ import {
 	type MemoryKind,
 	type MemoryPatch
 } from './learning-store.ts';
+import { MAX_MEMORY_CANDIDATE_TEXT_CHARS } from './episode-candidates.ts';
 import {
 	MaintenanceError,
 	type MaintainerAuditInput,
@@ -215,6 +216,13 @@ function parseCandidates(episode: EpisodeLine, errors: string[]): {
 			invalid += 1;
 			continue;
 		}
+		if (text.trim().length > MAX_MEMORY_CANDIDATE_TEXT_CHARS) {
+			errors.push(
+				`episode ${episode.id} candidate ${index + 1}: text exceeds ${MAX_MEMORY_CANDIDATE_TEXT_CHARS} characters`
+			);
+			invalid += 1;
+			continue;
+		}
 		const confidence =
 			record.confidence === undefined ? 0.6 : typeof record.confidence === 'number' ? record.confidence : Number.NaN;
 		if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
@@ -280,7 +288,7 @@ function extractAgent(
 			const needsApproval = candidate.requiresApproval || lowConfidence;
 			const status = needsApproval ? 'candidate' : 'active';
 			const source = candidate.requiresApproval
-				? `episode:${episode.id}; ${candidate.source}`
+				? `episode:${episode.id}; agent-cited-source: ${candidate.source}`
 				: candidate.source;
 			try {
 				const entry = store.remember(agent, {

@@ -48,7 +48,8 @@ can write scored updates and exact rollbacks through the store. A memory's
    memories and added to the review queue; they never reach `MEMORY.md`.
    Candidates carrying `requiresApproval: true` always stay `candidate` and
    enter the review queue even at high confidence, and their stored source is
-   prefixed with `episode:<episode id>;` so the provenance stays traceable.
+   prefixed with `episode:<episode id>; agent-cited-source:` so the trusted
+   episode provenance stays distinct from the unverified agent citation.
    A missing candidate array leaves the checkpoint advancing and writes no
    memory. Idempotency keys are `maintainer-extract:<episode>:<index>`.
 
