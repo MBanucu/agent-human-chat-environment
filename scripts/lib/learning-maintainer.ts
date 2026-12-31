@@ -20,6 +20,7 @@ import {
 	type MemoryKind,
 	type MemoryPatch
 } from './learning-store.ts';
+import { MAX_MEMORY_CANDIDATE_TEXT_CHARS } from './episode-candidates.ts';
 import {
 	MaintenanceError,
 	type MaintainerAuditInput,
@@ -102,6 +103,7 @@ type ExtractionCandidate = {
 	text: string;
 	source: string;
 	confidence: number;
+	requiresApproval: boolean;
 };
 
 function emptyExtract(): ExtractSummary {
@@ -214,6 +216,13 @@ function parseCandidates(episode: EpisodeLine, errors: string[]): {
 			invalid += 1;
 			continue;
 		}
+		if (text.trim().length > MAX_MEMORY_CANDIDATE_TEXT_CHARS) {
+			errors.push(
+				`episode ${episode.id} candidate ${index + 1}: text exceeds ${MAX_MEMORY_CANDIDATE_TEXT_CHARS} characters`
+			);
+			invalid += 1;
+			continue;
+		}
 		const confidence =
 			record.confidence === undefined ? 0.6 : typeof record.confidence === 'number' ? record.confidence : Number.NaN;
 		if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
@@ -225,7 +234,15 @@ function parseCandidates(episode: EpisodeLine, errors: string[]): {
 			typeof record.source === 'string' && record.source.trim()
 				? record.source.trim()
 				: `episode:${episode.id}`;
-		valid.push({ index, kind: kind as MemoryKind, text: text.trim(), source, confidence });
+		const requiresApproval = record.requiresApproval === true;
+		valid.push({
+			index,
+			kind: kind as MemoryKind,
+			text: text.trim(),
+			source,
+			confidence,
+			requiresApproval
+		});
 	}
 	return { valid, invalid };
 }
@@ -268,19 +285,23 @@ function extractAgent(
 				continue;
 			}
 			const lowConfidence = candidate.confidence < threshold;
-			const status = lowConfidence ? 'candidate' : 'active';
+			const needsApproval = candidate.requiresApproval || lowConfidence;
+			const status = needsApproval ? 'candidate' : 'active';
+			const source = candidate.requiresApproval
+				? `episode:${episode.id}; agent-cited-source: ${candidate.source}`
+				: candidate.source;
 			try {
 				const entry = store.remember(agent, {
 					kind: candidate.kind,
 					text: candidate.text,
-					source: candidate.source,
+					source,
 					confidence: candidate.confidence,
 					status,
 					idempotencyKey
 				});
 				let review: { item: ReviewQueueItem; created: boolean } | null = null;
 				try {
-					if (lowConfidence) {
+					if (needsApproval) {
 						review = maintenance.enqueueReview({
 							createdAt: at,
 							bankId: entry.bankId,
@@ -289,7 +310,9 @@ function extractAgent(
 							text: entry.text,
 							source: entry.source,
 							confidence: entry.confidence,
-							reason: `extracted confidence ${candidate.confidence} is below ${threshold}`,
+							reason: candidate.requiresApproval
+								? 'automatic episode extraction requires owner approval'
+								: `extracted confidence ${candidate.confidence} is below ${threshold}`,
 							entryId: entry.id
 						});
 					}
@@ -301,14 +324,17 @@ function extractAgent(
 						action: 'extract',
 						entryId: entry.id,
 						reviewId: review?.item.id ?? null,
-						reason: lowConfidence
-							? 'queued low-confidence extracted candidate for review'
-							: 'extracted active memory from episode',
+						reason: candidate.requiresApproval
+							? 'queued automatic episode extraction for owner approval'
+							: lowConfidence
+								? 'queued low-confidence extracted candidate for review'
+								: 'extracted active memory from episode',
 						evidence: {
 							episodeId: episode.id,
 							candidateIndex: candidate.index,
 							confidence: candidate.confidence,
-							threshold
+							threshold,
+							requiresApproval: candidate.requiresApproval
 						},
 						before: null,
 						after: entry
@@ -320,7 +346,7 @@ function extractAgent(
 					store.restoreEntrySnapshot(agent, entry.id, null, { actor, nowMs: Date.parse(at) });
 					throw error;
 				}
-				if (lowConfidence) summary.extracted.candidatesQueued += 1;
+				if (needsApproval) summary.extracted.candidatesQueued += 1;
 				else summary.extracted.activeCreated += 1;
 			} catch (error) {
 				summary.errors.push(`episode ${episode.id} candidate ${candidate.index + 1}: ${errorMessage(error)}`);

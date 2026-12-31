@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { LearningStore } from './lib/learning-store.ts';
 import { MaintenanceStore } from './lib/learning-maintenance.ts';
+import { decideReviewItem } from './lib/learning-review.ts';
 import { rollbackMaintainerAudit, runMaintainer } from './lib/learning-maintainer.ts';
 
 let failed = false;
@@ -195,6 +196,79 @@ try {
 			store.list('freebuff-28', { status: 'active' }).some((e) => e.text === 'Legacy episode lines stay readable'),
 		legacyBank?.errors.join('; ')
 	);
+
+	// Automatic MEMORY-line extraction must never become active before an owner
+	// approves the queued candidate, even when the model supplied high confidence.
+	const autoEpisodePath = join(root, 'auto-extraction-episodes.jsonl');
+	writeFileSync(
+		autoEpisodePath,
+		JSON.stringify({
+			id: 'ep-freebuff-30-m1',
+			agent: 'freebuff-30',
+			memoryCandidates: [
+				{
+					kind: 'fact',
+					text: 'The verified checkout is at a concrete path',
+					source: 'agent-reported:file',
+					confidence: 0.99,
+					requiresApproval: true
+				},
+				{
+					kind: 'fact',
+					text: 'x'.repeat(501),
+					source: 'agent-reported:too-long',
+					confidence: 0.9,
+					requiresApproval: true
+				}
+			]
+		}) + '\n'
+	);
+	const autoRun = runMaintainer({
+		store,
+		maintenance,
+		agents: ['freebuff-30'],
+		jobs: ['extract'],
+		episodeLogPath: autoEpisodePath,
+		workspacesDir,
+		nowMs,
+		runId: 'run-auto-extract'
+	});
+	const autoEntry = store.list('freebuff-30', { status: 'candidate' })[0];
+	const autoQueue = maintenance.listReviewQueue({ agent: 'freebuff-30', status: 'pending' });
+	check(
+		'auto-extracted MEMORY proposal stays a non-recallable candidate in the review queue',
+		autoRun.banks[0]?.extracted.activeCreated === 0 &&
+			autoRun.banks[0]?.extracted.candidatesQueued === 1 &&
+			autoRun.banks[0]?.extracted.invalid === 1 &&
+			store.list('freebuff-30', { status: 'active' }).length === 0 &&
+			autoEntry?.text === 'The verified checkout is at a concrete path' &&
+			autoEntry.source === 'episode:ep-freebuff-30-m1; agent-cited-source: agent-reported:file' &&
+			autoQueue.length === 1 &&
+			autoQueue[0]?.entryId === autoEntry?.id
+	);
+	const autoAudit = maintenance.listAudit({ limit: 200 }).find((row) => row.entryId === autoEntry?.id);
+	check(
+		'auto-extraction audit carries episode provenance and approval requirement',
+		autoAudit?.action === 'extract' &&
+			autoAudit.reviewId === autoQueue[0]?.id &&
+			autoAudit.evidence?.episodeId === 'ep-freebuff-30-m1' &&
+			autoAudit.evidence?.requiresApproval === true
+	);
+	if (autoQueue[0]) {
+		const approved = decideReviewItem({
+			store,
+			maintenance,
+			reviewId: autoQueue[0].id,
+			decision: 'approved',
+			actor: 'michael',
+			nowMs
+		});
+		check(
+			'owner approval activates the queued auto-extracted candidate',
+			approved.entry.status === 'active' &&
+				store.list('freebuff-30', { status: 'active' }).some((entry) => entry.id === approved.entry.id)
+		);
+	}
 
 	// Consolidation merges exact normalized duplicates and is idempotent.
 	const high = store.list('freebuff-26', { status: 'active' }).find((e) => e.text === 'Check raw PR diffs before merging');
