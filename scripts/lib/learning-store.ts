@@ -114,6 +114,15 @@ export type AllStatus = {
 	banks: Array<{ agent: string; bankId: string; counts: BankCounts }>;
 };
 
+export type RecallStatusCounts = {
+	active: number;
+	candidate: number;
+	superseded: number;
+	retired: number;
+	rejected: number;
+	total: number;
+};
+
 export class StoreValidationError extends Error {}
 export class StoreNotFoundError extends Error {}
 export class StorePermissionError extends Error {}
@@ -759,7 +768,12 @@ export class LearningStore {
 		const minMatched = Math.max(1, Math.ceil(bestMatched * RECALL_MIN_MATCH_RATIO));
 		return scored
 			.filter((candidate) => candidate.matched >= minMatched)
-			.sort((a, b) => b.matched - a.matched || a.index - b.index)
+			.sort(
+				(a, b) =>
+					b.matched - a.matched ||
+					b.entry.confidence - a.entry.confidence ||
+					a.index - b.index
+			)
 			.slice(0, limit)
 			.map((candidate) => candidate.entry);
 	}
@@ -877,6 +891,67 @@ export class LearningStore {
 		options: { limit?: number; kind?: MemoryKind } = {}
 	): MemoryEntry[] {
 		return this.recallInBank(SHARED_BANK_ID, query, options);
+	}
+
+	recallStatusCounts(
+		agent: string,
+		query: string,
+		options: { kind?: MemoryKind } = {}
+	): RecallStatusCounts {
+		return this.recallStatusCountsInBank(privateBankId(agent), query, options);
+	}
+
+	recallSharedStatusCounts(
+		query: string,
+		options: { kind?: MemoryKind } = {}
+	): RecallStatusCounts {
+		return this.recallStatusCountsInBank(SHARED_BANK_ID, query, options);
+	}
+
+	private recallStatusCountsInBank(
+		bankId: string,
+		query: string,
+		options: { kind?: MemoryKind } = {}
+	): RecallStatusCounts {
+		const counts: RecallStatusCounts = {
+			active: 0,
+			candidate: 0,
+			superseded: 0,
+			retired: 0,
+			rejected: 0,
+			total: 0
+		};
+		const parsed = buildRecallQuery(query);
+		if (!parsed) return counts;
+		const bindings: Array<string | number> = [parsed.ftsQuery, bankId];
+		let kindFilter = '';
+		if (options.kind !== undefined) {
+			kindFilter = ' AND m.kind = ?';
+			bindings.push(validateKind(options.kind));
+		}
+		const rows = this.db
+			.prepare(
+				`SELECT m.status AS status, COUNT(*) AS count
+				 FROM memory_fts
+				 JOIN memory_entries m ON m.id = memory_fts.id
+				 WHERE memory_fts MATCH ? AND m.bank_id = ?${kindFilter}
+				 GROUP BY m.status`
+			)
+			.all(...bindings) as Array<{ status: MemoryStatus; count: number }>;
+		for (const row of rows) {
+			const count = Number(row.count);
+			if (
+				row.status === 'active' ||
+				row.status === 'candidate' ||
+				row.status === 'superseded' ||
+				row.status === 'retired' ||
+				row.status === 'rejected'
+			) {
+				counts[row.status] = count;
+			}
+			counts.total += count;
+		}
+		return counts;
 	}
 
 	listShared(options: ListOptions = {}): MemoryEntry[] {

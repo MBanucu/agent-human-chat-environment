@@ -304,6 +304,122 @@ try {
 				writeFailed.manifest?.injected === false,
 			JSON.stringify({ manifestError: writeFailed.manifestError, manifest: writeFailed.manifest })
 		);
+		// Shared team memory: only owner-approved active facts may enter the
+		// prompt. Michael's real failing query and wording variants must recall
+		// the known Freebuff source checkout fact with its citation.
+		const sharedManifestLog = join(unitRoot, 'shared.jsonl');
+		const sharedFactText =
+			'The Freebuff source code checkout is at /data/data/com.termux/files/home/projects/freebuff (commit 352c71c51).';
+		const sharedFact = store.proposeShared('hermes', {
+			kind: 'fact',
+			text: sharedFactText,
+			source: 'git -C ~/projects/freebuff rev-parse HEAD',
+			confidence: 0.95
+		});
+		const genericShared = store.proposeShared('hermes', {
+			kind: 'fact',
+			text: 'Freebuff source code is maintained in a git repository.',
+			source: 'test:generic',
+			confidence: 0.9
+		});
+		const candidateShared = store.proposeShared('hermes', {
+			kind: 'fact',
+			text: 'The candidate zephyrine chessboard fact must never surface.',
+			source: 'test:candidate',
+			confidence: 0.9
+		});
+		store.decideShared(store.sharedOwner, sharedFact.id, 'approve');
+		store.decideShared(store.sharedOwner, genericShared.id, 'approve');
+
+		const sharedQueries = [
+			'where is the Freebuff source code',
+			'Freebuff source code path',
+			'where is the Freebuff source checkout'
+		];
+		for (let index = 0; index < sharedQueries.length; index += 1) {
+			const queryText = sharedQueries[index];
+			const recalled = buildContextForPrompt({
+				mode: 'active',
+				agent: 'freebuff-28',
+				roomId: 'room-shared',
+				messageId: 20 + index,
+				query: queryText,
+				budgetTokens: 200,
+				now,
+				manifestLog: sharedManifestLog,
+				store
+			});
+			check(
+				`active shared fact is recalled for "${queryText}"`,
+				recalled.block.includes(`[${sharedFact.id}]`) &&
+					recalled.block.includes('(shared, fact, active,') &&
+					recalled.block.includes(sharedFactText) &&
+					recalled.block.includes('source: git -C ~/projects/freebuff rev-parse HEAD') &&
+					!recalled.block.includes(candidateShared.id) &&
+					recalled.manifest?.memoryIds.includes(sharedFact.id) === true &&
+					recalled.manifest?.items.some(
+						(item) => item.id === sharedFact.id && item.scope === 'shared' && item.status === 'active'
+					) === true,
+				JSON.stringify({ block: recalled.block, manifest: recalled.manifest })
+			);
+		}
+
+		const pathQuery = buildContextForPrompt({
+			mode: 'active',
+			agent: 'freebuff-28',
+			roomId: 'room-shared',
+			messageId: 30,
+			query: 'projects/freebuff',
+			budgetTokens: 120,
+			now,
+			manifestLog: sharedManifestLog,
+			store
+		});
+		check(
+			'exact path terms rank the checkout fact first and drop the generic fact',
+			pathQuery.manifest?.memoryIds[0] === sharedFact.id &&
+				!pathQuery.block.includes(`[${genericShared.id}]`),
+			JSON.stringify({ block: pathQuery.block, manifest: pathQuery.manifest })
+		);
+
+		const shadowShared = buildContextForPrompt({
+			mode: 'shadow',
+			agent: 'freebuff-28',
+			roomId: 'room-shared',
+			messageId: 31,
+			query: 'where is the Freebuff source code',
+			now,
+			manifestLog: sharedManifestLog,
+			store
+		});
+		check(
+			'shadow mode records the shared match but injects nothing and says shadow-only',
+			shadowShared.block === '' &&
+				shadowShared.manifest?.injected === false &&
+				shadowShared.manifest?.diagnostics.shadowOnly === true &&
+				shadowShared.manifest?.emptyReason === 'shadow_only' &&
+				shadowShared.manifest?.memoryIds.includes(sharedFact.id) === true,
+			JSON.stringify(shadowShared.manifest)
+		);
+
+		const candidateOnly = buildContextForPrompt({
+			mode: 'active',
+			agent: 'freebuff-28',
+			roomId: 'room-shared',
+			messageId: 32,
+			query: 'zephyrine chessboard',
+			now,
+			manifestLog: sharedManifestLog,
+			store
+		});
+		check(
+			'candidate-only match is not injected and the empty reason is observable',
+			candidateOnly.block === '' &&
+				candidateOnly.manifest?.emptyReason === 'candidate_only' &&
+				(candidateOnly.manifest?.diagnostics.candidateMatches ?? 0) >= 1 &&
+				candidateOnly.manifest?.memoryIds.includes(candidateShared.id) === false,
+			JSON.stringify(candidateOnly.manifest)
+		);
 	} finally {
 		store.close();
 	}
