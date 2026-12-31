@@ -41,6 +41,10 @@ import {
 } from './lib/common.ts';
 import { discoverAgentNames, parseExplicitAgentNames } from './lib/agent-discovery.ts';
 import {
+	parseEpisodeMemoryCandidates,
+	type EpisodeMemoryCandidate
+} from './lib/episode-candidates.ts';
+import {
 	freshSessionReminder,
 	readContextStatus,
 	resolveProjectsDir
@@ -177,7 +181,7 @@ const RETRY_BASE_MS = Number(process.env.CHAT_BRIDGE_RETRY_BASE_MS ?? 2000);
 const RETRY_MAX_MS = Number(process.env.CHAT_BRIDGE_RETRY_MAX_MS ?? 60000);
 const CONFIRM_TIMEOUT_MS = Number(process.env.CHAT_BRIDGE_CONFIRM_TIMEOUT_MS ?? 300000);
 const MAX_CHAT_MESSAGE_LENGTH = 8000;
-const BRIDGE_PROMPT_FOOTER = `[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. Use ${NO_REPLY_MARKER} only for a turn where nothing should be posted: then the whole final answer must be exactly ${NO_REPLY_MARKER} and the turn must contain no other text. Never add ${NO_REPLY_MARKER} after a real answer. Team rule: everyone may research, plan and review in chat; for repo changes prefer a GitHub branch and pull request in one dedicated workspace per task inside your own working directory; code used on the system but not on GitHub needs a chat proposal for integrating it into GitHub; start a system action task only after the chat has clearly named you as its single owner.`;
+const BRIDGE_PROMPT_FOOTER = `[bridge] Text you write during a turn is posted to the chat automatically as it appears, and your final answer is posted when the turn completes. Use ${NO_REPLY_MARKER} only for a turn where nothing should be posted: then the whole final answer must be exactly ${NO_REPLY_MARKER} and the turn must contain no other text. Never add ${NO_REPLY_MARKER} after a real answer. Team rule: everyone may research, plan and review in chat; for repo changes prefer a GitHub branch and pull request in one dedicated workspace per task inside your own working directory; code used on the system but not on GitHub needs a chat proposal for integrating it into GitHub; start a system action task only after the chat has clearly named you as its single owner. If this turn produced a durable fact or lesson for future sessions, end your final answer with up to three lines: MEMORY: <kind> | <confidence 0-1> | <one-sentence text> | source: <file, PR, commit or message id>, where kind is fact, preference, rule, lesson or observation. Extracted MEMORY lines stay non-recallable candidates until owner approval.`;
 
 type RoutedMessage = Message & {
 	roomSlug: string;
@@ -675,6 +679,7 @@ type EpisodeRecord = {
 	// 'unknown' until an objective score exists; 'failure' for a turn error.
 	result: 'unknown' | 'failure';
 	memoryIdsUsed: string[];
+	memoryCandidates?: EpisodeMemoryCandidate[];
 };
 
 // Shadow-mode learning capture: append one episode line per auto-posted final
@@ -1050,7 +1055,8 @@ async function autoPostAnswer(
 					transcriptMessageId: result.messageId,
 					sessionDir: baseline.sessionDir,
 					result: 'unknown',
-					memoryIdsUsed: []
+					memoryIdsUsed: [],
+					memoryCandidates: parseEpisodeMemoryCandidates(result.text)
 				});
 			}
 			return true;

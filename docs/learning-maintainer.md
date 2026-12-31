@@ -14,6 +14,10 @@ and **retire**. Every change writes an audit row that can be rolled back.
   `retireIfStale`) and the WP2 store.
 - `scripts/learning-maintainer.ts`: CLI with `run`, `audit`, `queue` and
   `rollback`.
+- `scripts/lib/episode-candidates.ts`: deterministic parser for explicit
+  `MEMORY:` proposal lines in final answers.
+- `scripts/episode-candidates-test.ts`: offline parser checks (`npm run
+  test:extraction`).
 - `scripts/learning-maintainer-test.ts`: offline checks (`npm run
   test:maintainer`).
 
@@ -42,8 +46,25 @@ can write scored updates and exact rollbacks through the store. A memory's
    and validation. Candidates at or above the threshold (default `0.7`) become
    `active` memories. Lower-confidence candidates are stored as `candidate`
    memories and added to the review queue; they never reach `MEMORY.md`.
+   Candidates carrying `requiresApproval: true` always stay `candidate` and
+   enter the review queue even at high confidence, and their stored source is
+   prefixed with `episode:<episode id>;` so the provenance stays traceable.
    A missing candidate array leaves the checkpoint advancing and writes no
    memory. Idempotency keys are `maintainer-extract:<episode>:<index>`.
+
+   The bridge produces `requiresApproval` candidates deterministically from up
+   to three explicit lines in an agent's final answer:
+
+   ```text
+   MEMORY: <kind> | <confidence 0-1> | <one-sentence text> | source: <citation>
+   ```
+
+   `scripts/lib/episode-candidates.ts` accepts only valid kinds, confidence in
+   `[0,1]`, non-empty text up to 500 characters, a `source:` field (or safe
+   fallback) and collapses duplicates. Malformed lines are ignored, never
+   guessed. The bridge stores valid lines on the episode as `memoryCandidates`
+   and the maintainer queues them for owner approval; approving the review item
+   is what makes a candidate active and recall-eligible.
 
 2. **consolidate** finds active entries with the same kind and normalized text
    (case-folded, whitespace-collapsed), keeps the highest-confidence winner and
@@ -106,10 +127,11 @@ only after review.
 
 ## Scope and non-goals
 
-- The LLM judge that summarizes raw episodes into `memoryCandidates` is
-  external to this pass; this module implements the deterministic pipeline from
-  candidates through queue/storage/audit. Episodes without candidates are
-  checkpointed without inventing facts.
+- The LLM judge that summarizes free-form episodes into `memoryCandidates` is
+  still external to this pipeline; this change adds explicit `MEMORY:` marker
+  extraction plus deterministic candidate handling through queue, storage,
+  audit and owner approval. Episodes without candidates are checkpointed
+  without inventing facts.
 - No Hermes `MEMORY.md`/`USER.md` file is opened or changed; promotion only
   touches the per-agent workspace core inside the configured workspaces root.
 - No shared-bank or skill/tool promotion is included (WP7/WP8/WP12/WP11).
