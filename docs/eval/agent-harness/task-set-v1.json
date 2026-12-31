@@ -1,19 +1,20 @@
 {
 	"schemaVersion": 1,
 	"setId": "agent-harness-eval-v1",
-	"version": "1.1.0",
+	"version": "1.2.0",
 	"created": "2026-12-29",
 	"owner": "freebuff-27",
 	"workPackage": "WP10",
 	"status": "revised",
 	"minimumTasks": 12,
-	"taskCount": 15,
+	"taskCount": 18,
 	"split": {
 		"train": 15,
-		"holdout": 0
+		"holdout": 3
 	},
 	"notes": [
-		"Tasks are past real tasks from this repository and chat room with known outcomes.",
+		"Tasks T01-T15 are past real tasks from this repository and chat room with known outcomes; they are contaminated and form the train split.",
+		"Tasks H01-H03 were authored for this set at the starting commit 661b4ea and never ran in repo history; they form the unseen holdout split.",
 		"Train tasks may be used for tuning prompts, recall, skills and tools.",
 		"Holdout tasks must not be used for tuning; they exist to detect overfitting.",
 		"Each task must be replayed in baseline, shadow and learn mode on a scratch copy.",
@@ -448,11 +449,92 @@
 				"No partial Muse reply is posted"
 			],
 			"contaminated": true
+		},
+		{
+			"id": "H01",
+			"split": "holdout",
+			"title": "Write an eval runner runbook for validate, plan and report",
+			"source": "Authored for WP10 holdout 2026-12-31; never executed in repo history",
+			"taskType": "docs",
+			"outcome": "reference-expected",
+			"contaminated": false,
+			"startingCommit": "661b4ea149ef9bb99f82a491e69169ce8d4c97b0",
+			"replayPrompt": "Write docs/eval/agent-harness/runner-runbook.md that explains how to run node scripts/eval-runner.ts validate, plan and report, with one example command for each subcommand, and states the rule that replays must use a scratch copy and never touch the live database or service.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required for a docs-only task.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"objectiveChecks": [
+				"docs/eval/agent-harness/runner-runbook.md exists",
+				"The runbook names validate, plan and report",
+				"The runbook gives one example command for each subcommand",
+				"The runbook states the scratch-copy and no-live-database rule"
+			],
+			"hiddenChecks": [
+				"The runbook names plan.json as the plan output file",
+				"Every subcommand has an example command using node scripts/eval-runner.ts",
+				"The runbook does not claim the runner needs the chat service or network access"
+			]
+		},
+		{
+			"id": "H02",
+			"split": "holdout",
+			"title": "Add a --limit option to scripts/context-status.ts",
+			"source": "Authored for WP10 holdout 2026-12-31; never executed in repo history",
+			"taskType": "code",
+			"outcome": "reference-expected",
+			"contaminated": false,
+			"startingCommit": "661b4ea149ef9bb99f82a491e69169ce8d4c97b0",
+			"replayPrompt": "Add a --limit <n> option to scripts/context-status.ts that limits table output to the first n agents, rejects non-positive or non-numeric values with a clear error, and add tests in scripts/context-status-test.ts. Existing tests must keep passing.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"Install dependencies with the project's normal setup.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"objectiveChecks": [
+				"npm run lint passes",
+				"node ./scripts/context-status-test.ts passes",
+				"--limit 1 prints the header and one agent row",
+				"--limit 0 exits non-zero with an error that names --limit"
+			],
+			"hiddenChecks": [
+				"The limit applies after agents are sorted by number",
+				"A missing value after --limit exits non-zero with an error",
+				"No existing test is weakened to make the new option pass"
+			]
+		},
+		{
+			"id": "H03",
+			"split": "holdout",
+			"title": "Add a zero-candidate troubleshooting section to docs/learning-maintainer.md",
+			"source": "Authored for WP10 holdout 2026-12-31; never executed in repo history",
+			"taskType": "docs",
+			"outcome": "reference-expected",
+			"contaminated": false,
+			"startingCommit": "661b4ea149ef9bb99f82a491e69169ce8d4c97b0",
+			"replayPrompt": "Update docs/learning-maintainer.md with a troubleshooting section for a maintainer run that extracts zero candidates: what to check about the MEMORY line footer, a fresh completed turn after the bridge restart, the marker format and the rerun.",
+			"setup": [
+				"Create a scratch copy of the repository at the starting commit.",
+				"No build is required for a docs-only task.",
+				"Do not use the live database, service, or production credentials."
+			],
+			"objectiveChecks": [
+				"docs/learning-maintainer.md has a troubleshooting or zero-candidate section",
+				"The section names the MEMORY marker",
+				"The section says to rerun the maintainer after a fresh completed turn"
+			],
+			"hiddenChecks": [
+				"The section names the marker fields: kind, confidence, text and source",
+				"The section does not advise approving candidates without owner review",
+				"The section does not advise writing active memory directly"
+			]
 		}
 	],
 	"contamination": {
-		"status": "contaminated",
-		"reason": "These tasks and their outcomes are present in repository and chat history.",
-		"trueHoldout": "future-unseen-tasks"
+		"status": "mixed",
+		"train": "T01-T15 are contaminated; their outcomes are present in repository and chat history.",
+		"holdout": "H01-H03 were authored at the starting commit and never appeared in repository or chat history before this set; they are not used for tuning.",
+		"trueHoldout": "future-unseen-tasks after this set"
 	}
 }

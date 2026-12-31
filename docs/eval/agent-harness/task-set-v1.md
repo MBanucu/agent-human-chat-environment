@@ -6,9 +6,13 @@ implemented and the runner exists.
 
 ## Rules
 
-- These known tasks are contaminated. Their outcomes are present in repository
-  and chat history, so they are not a true holdout.
-- Future unseen tasks are reserved as the true holdout.
+- Tasks T01-T15 are contaminated. Their outcomes are present in repository
+  and chat history, so they are not a true holdout. They form the `train` split.
+- Tasks H01-H03 were authored at the starting commit and never ran in
+  repository history. They form the `holdout` split.
+- Holdout tasks must not be used for tuning prompts, recall, skills or tools.
+  They exist to detect overfitting.
+- Future unseen tasks are reserved as a further true holdout.
 - Every task must be replayed in baseline, shadow and learn mode.
 - Every replay must run on a scratch copy. It must never touch the live
   database, service, or production credentials.
@@ -27,7 +31,11 @@ Each task in `task-set-v1.json` includes:
 - `setup`: steps to prepare the scratch copy.
 - `objectiveChecks`: checks visible to the agent and reviewers.
 - `hiddenChecks`: checks used by the grader and not shown to the agent.
-- `contaminated`: true for every task in this set.
+- `contaminated`: true for the train tasks, false for the holdout tasks.
+- `split`: `train` or `holdout`. The validator requires at least one task in
+  each split and rejects a declared split count that does not match the tasks.
+- `tokens`: total tokens used by the replay, when recorded. Together with
+  `taskSuccess` it gives cost per solved task.
 
 ## Metrics
 
@@ -40,13 +48,41 @@ Use the metrics from `docs/agent-harness-plan.md`:
 - Wrong-memory incidents.
 - Recall usefulness.
 - Skill or tool reuse.
+- Tokens per task (`tokens` metric).
+- Cost per solved task: total `tokens` divided by the number of tasks with
+  `taskSuccess = 1` for that mode. Reported overall and per split; `n/a` when
+  no solved task has token data.
 
 ## Split
 
-- Train (contaminated): 15 tasks.
-- Holdout: 0 tasks in this set.
-- True holdout: future unseen tasks.
-- Total: 15 tasks (minimum 12).
+- Train (contaminated): 15 tasks (T01-T15).
+- Holdout (authored, unseen): 3 tasks (H01-H03).
+- True holdout: future unseen tasks after this set.
+- Total: 18 tasks (minimum 12).
+
+## Runner commands
+
+```
+node scripts/eval-runner.ts validate docs/eval/agent-harness/task-set-v1.json
+node scripts/eval-runner.ts plan docs/eval/agent-harness/task-set-v1.json --out <dir>
+node scripts/eval-runner.ts report <runsDir> --task-set docs/eval/agent-harness/task-set-v1.json
+node scripts/eval-runner.ts gate <runsDir> --task-set docs/eval/agent-harness/task-set-v1.json [--max-cost-ratio N]
+```
+
+`report` prints the overall metric lines and the overall cost per solved task.
+With `--task-set` it also prints one section per split (`[train]`, `[holdout]`)
+and fails on a run record for a task that is not in the task set.
+
+`gate` is the regression gate for a candidate harness change. For each split it
+requires at least one task with baseline, shadow and learn records, then checks:
+
+- learn succeeds on at least as many tasks as baseline;
+- learn cost per solved task is at most `N` times baseline (default `1.2`);
+  a split where token data is missing prints `SKIP` for the cost check;
+- learn records zero wrong-memory incidents.
+
+The gate exits 1 on any failure. A split with no complete records always fails,
+so a missing holdout cannot pass the gate.
 
 ## Tasks
 
@@ -67,6 +103,9 @@ Use the metrics from `docs/agent-harness-plan.md`:
 | T13 | Diagnose and fix the Funnel false alarm | diagnosis | merged 0be3c68 |
 | T14 | Restart the bridge from main after PR #112 | operations | done 93c359b |
 | T15 | Deploy PR #114 and restart muse-wake | operations | done d1923b2 |
+| H01 | Write an eval runner runbook for validate, plan and report | docs | holdout, reference-expected at 661b4ea |
+| H02 | Add a --limit option to scripts/context-status.ts | code | holdout, reference-expected at 661b4ea |
+| H03 | Add a zero-candidate troubleshooting section to docs/learning-maintainer.md | docs | holdout, reference-expected at 661b4ea |
 
 ## Machine-readable data
 
