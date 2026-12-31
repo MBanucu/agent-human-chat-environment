@@ -25,7 +25,19 @@ type Message = {
 	author?: MessageAuthor;
 };
 type WakeState = { room_id: string | null; last_id: number; reply_seq: number | null };
-type HistoryMessage = { seq: number; text: string; completed: boolean };
+type HistoryMessage = {
+	seq: number;
+	messageId: string;
+	text: string;
+	updatedAtMs: number | null;
+	completed: boolean;
+};
+type PendingReply = {
+	seq: number;
+	messageId: string;
+	text: string;
+	updatedAtMs: number | null;
+};
 
 const BASE_URL = (process.env.AGENT_HUMAN_CHAT_ENVIRONMENT_URL ?? 'http://127.0.0.1:18084').replace(
 	/\/+$/,
@@ -373,11 +385,13 @@ async function fetchHistory(): Promise<HistoryMessage[] | null> {
 			if (!item || typeof item !== 'object') continue;
 			const event = item as { seq?: unknown; payload?: unknown };
 			if (typeof event.seq !== 'number' || !event.payload || typeof event.payload !== 'object') continue;
-			const payload = event.payload as {
+				const payload = event.payload as {
 				role?: unknown;
+				message_id?: unknown;
 				status?: unknown;
 				display_text_ready?: unknown;
 				display_text?: unknown;
+				display_text_updated_at_ms?: unknown;
 				content?: unknown;
 			};
 			if (payload.role !== 'assistant') continue;
@@ -388,7 +402,16 @@ async function fetchHistory(): Promise<HistoryMessage[] | null> {
 						? payload.content
 						: '';
 			const completed = payload.status === 'completed' && payload.display_text_ready === true;
-			messages.push({ seq: event.seq, text, completed });
+			messages.push({
+				seq: event.seq,
+				messageId: typeof payload.message_id === 'string' ? payload.message_id : '',
+				text,
+				updatedAtMs:
+					typeof payload.display_text_updated_at_ms === 'number'
+						? payload.display_text_updated_at_ms
+						: null,
+				completed
+			});
 		}
 		return messages.sort((a, b) => a.seq - b.seq);
 	} catch {
@@ -397,50 +420,82 @@ async function fetchHistory(): Promise<HistoryMessage[] | null> {
 	}
 }
 
+// Completed projection rows can still expose a streaming prefix for a short
+// time after they are marked ready. A reply is posted only after two
+// consecutive raw-history reads return the same row identity, text and
+// updated timestamp.
+let pendingReply: PendingReply | null = null;
+
+function samePendingReply(previous: PendingReply | null, next: PendingReply): boolean {
+	return (
+		previous !== null &&
+		previous.seq === next.seq &&
+		previous.messageId === next.messageId &&
+		previous.text === next.text &&
+		previous.updatedAtMs === next.updatedAtMs
+	);
+}
+
 async function watchReplies(): Promise<void> {
 	while (!stopping) {
 		try {
 			const state = wakeState;
 			if (state) {
 				const history = await fetchHistory();
-				if (history) {
-					if (state.reply_seq === null) {
-						// First start: baseline at the newest assistant message so
-						// side-chat history from before this service is not posted.
-						state.reply_seq = history.reduce((max, m) => Math.max(max, m.seq), 0);
-						saveState(state);
-						publishMuseSignal('idle');
-						log(`reply baseline at assistant seq ${state.reply_seq}`);
-					} else {
-						for (let index = 0; index < history.length; index++) {
-							const message = history[index];
-							if (stopping || message.seq <= state.reply_seq) continue;
-							// A streaming row can be exposed for many seconds and then
-							// complete at the same seq; raw payload status is authoritative.
-							if (!message.completed) break;
-							const generation = roomGeneration;
-							if (suppressNextReply && Date.now() <= suppressUntil) {
-								suppressNextReply = false;
-								sendsSinceReply = 0;
-								state.reply_seq = message.seq;
-								saveState(state);
-								publishMuseSignal('idle');
-								log('reply of cleared room suppressed');
-								continue;
-							}
+				if (!history) {
+					// A failed read breaks the run of consecutive reads.
+					pendingReply = null;
+				} else if (state.reply_seq === null) {
+					// First start: baseline at the newest assistant message so
+					// side-chat history from before this service is not posted.
+					state.reply_seq = history.reduce((max, m) => Math.max(max, m.seq), 0);
+					saveState(state);
+					publishMuseSignal('idle');
+					log(`reply baseline at assistant seq ${state.reply_seq}`);
+				} else {
+					let nextPending: PendingReply | null = null;
+					for (let index = 0; index < history.length; index++) {
+						const message = history[index];
+						if (stopping || message.seq <= state.reply_seq) continue;
+						// A streaming row can be exposed for many seconds and then
+						// complete at the same seq; raw payload status is authoritative.
+						if (!message.completed) break;
+						const candidate: PendingReply = {
+							seq: message.seq,
+							messageId: message.messageId,
+							text: message.text,
+							updatedAtMs: message.updatedAtMs
+						};
+						if (!samePendingReply(pendingReply, candidate)) {
+							// First sighting, or the row changed since the last read:
+							// keep it pending and wait for the next raw-history read.
+							nextPending = candidate;
+							break;
+						}
+						pendingReply = null;
+						const generation = roomGeneration;
+						if (suppressNextReply && Date.now() <= suppressUntil) {
 							suppressNextReply = false;
-							const posted = await postReply(message.text, generation);
-							if (!posted) {
-								// Posting can be retried, but Muse itself finished the turn.
-								publishMuseSignal('idle');
-								break;
-							}
 							sendsSinceReply = 0;
 							state.reply_seq = message.seq;
 							saveState(state);
 							publishMuseSignal('idle');
+							log('reply of cleared room suppressed');
+							continue;
 						}
+						suppressNextReply = false;
+						const posted = await postReply(message.text, generation);
+						if (!posted) {
+							// Posting can be retried, but Muse itself finished the turn.
+							publishMuseSignal('idle');
+							break;
+						}
+						sendsSinceReply = 0;
+						state.reply_seq = message.seq;
+						saveState(state);
+						publishMuseSignal('idle');
 					}
+					pendingReply = nextPending;
 				}
 			}
 		} catch (error: unknown) {
