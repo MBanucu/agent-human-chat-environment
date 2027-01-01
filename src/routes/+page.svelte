@@ -152,6 +152,26 @@
 		return () => clearInterval(timer);
 	});
 
+	$effect(() => {
+		// Background tabs freeze timers and event streams. Refresh the state
+		// strip as soon as the page becomes visible again instead of leaving a
+		// stale "working" label until the next poll or stream event.
+		const refreshIfVisible = () => {
+			if (document.visibilityState === 'visible' && activeRoomId) {
+				void loadAgentStates(activeRoomId);
+			}
+		};
+		const onPageShow = () => refreshIfVisible();
+		document.addEventListener('visibilitychange', refreshIfVisible);
+		window.addEventListener('focus', refreshIfVisible);
+		window.addEventListener('pageshow', onPageShow);
+		return () => {
+			document.removeEventListener('visibilitychange', refreshIfVisible);
+			window.removeEventListener('focus', refreshIfVisible);
+			window.removeEventListener('pageshow', onPageShow);
+		};
+	});
+
 	onMount(async () => {
 		notifyPermission = currentNotifyPermission();
 		let stored = false;
