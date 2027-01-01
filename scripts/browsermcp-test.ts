@@ -2,8 +2,10 @@
 // Checks for scripts/browsermcp.ts: wait unit parsing (`wait 20s`, `wait 1500ms`,
 // `wait 1m`, bare `wait 20000`), rejection of a bare wait under 1000 ms before
 // any SSH call, condition waits passing through unchanged, the echoed wait time,
-// and the MCP client name (agent tab group name) from --name, BROWSERMCP_AGENT
-// or the agent workspace directory.
+// the MCP client name (agent tab group name) from --name, BROWSERMCP_AGENT
+// or the agent workspace directory, and the one-tab-per-agent rule (a saved tab
+// is selected at the start of each call, a dead saved tab is dropped, a second
+// `tab new` is refused or explained).
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,6 +24,8 @@ const logFile = join(workDir, 'calls.jsonl');
 const fakeSsh = join(workDir, 'ssh');
 
 // Fake ssh: answers the MCP handshake, records the `commands` string it receives, prints one success line.
+// FAKE_SSH_TABS answers `tab list`; FAKE_SSH_MISSING_TAB makes `tab select <id>` fail for that id;
+// FAKE_SSH_CLOSE_ERROR makes `tab close` fail the way Browser MCP does for a tab another call opened.
 writeFileSync(
 	fakeSsh,
 	`#!${process.execPath}
@@ -36,8 +40,21 @@ rl.on('line', (line) => {
 		clientName = message.params?.clientInfo?.name ?? null;
 		process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '0' } } }) + '\\n');
 	} else if (message.method === 'tools/call') {
-		appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify({ commands: message.params?.arguments?.commands, clientName }) + '\\n');
-		process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: '✓ ok' }] } }) + '\\n');
+		const commands = message.params?.arguments?.commands ?? '';
+		appendFileSync(process.env.FAKE_SSH_LOG, JSON.stringify({ commands, clientName }) + '\\n');
+		let text = '✓ ok';
+		let isError = false;
+		const missing = process.env.FAKE_SSH_MISSING_TAB;
+		if (missing && commands.startsWith('tab select ' + missing)) {
+			text = 'There\\'s no tab ' + missing + '. Run tab list';
+			isError = true;
+		} else if (commands === 'tab list' && process.env.FAKE_SSH_TABS) {
+			text = process.env.FAKE_SSH_TABS;
+		} else if (process.env.FAKE_SSH_CLOSE_ERROR && commands.includes('tab close')) {
+			text = 'step 1: tab close — Tab 4242 isn\\'t one you opened, so it stays open. Switch away with tab select <id>';
+			isError = true;
+		}
+		process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) } }) + '\\n');
 	}
 });
 rl.on('close', () => process.exit(0));
@@ -46,6 +63,8 @@ rl.on('close', () => process.exit(0));
 chmodSync(fakeSsh, 0o755);
 
 type RunOptions = { args?: string[]; env?: Record<string, string>; cwd?: string };
+
+let stateDirCounter = 0;
 
 function run(
 	batch: string,
@@ -57,6 +76,8 @@ function run(
 		PATH: `${workDir}:${process.env.PATH ?? ''}`,
 		BROWSERMCP_HOST: 'fake-host',
 		FAKE_SSH_LOG: logFile,
+		// Each call gets its own tab-id directory unless the test passes one to keep state across calls.
+		BROWSERMCP_STATE_DIR: join(workDir, `state-${++stateDirCounter}`),
 		...options.env
 	};
 	if (options.env?.BROWSERMCP_AGENT === undefined) delete env.BROWSERMCP_AGENT;
@@ -156,6 +177,125 @@ function run(
 	const r = run('', { args: ['--name'] });
 	check('--name without a value is rejected before ssh', r.status === 2 && r.sent.length === 0, `status ${r.status}, sent ${r.sent.length}`);
 	check('rejection explains the --name value', r.stderr.includes('--name needs an agent name'), r.stderr.trim());
+}
+
+{
+	// One tab per agent: the first goto saves the opened tab; the next batch selects it.
+	const stateDir = join(workDir, 'state-one-tab');
+	const first = run('goto https://example.com', {
+		args: ['--name', 'agent-one'],
+		env: {
+			BROWSERMCP_STATE_DIR: stateDir,
+			FAKE_SSH_TABS: '* 4242 "Example" — https://example.com (yours, active)'
+		}
+	});
+	check('a first goto sends the batch unchanged', first.status === 0 && first.sent[0] === 'goto https://example.com', JSON.stringify(first.sent));
+	check('after a goto the wrapper reads tab list to remember the tab', first.sent[1] === 'tab list', JSON.stringify(first.sent));
+	check(
+		'the opened tab id is saved for the agent',
+		readFileSync(join(stateDir, 'agent-one.json'), 'utf8').includes('4242'),
+		first.stderr.trim()
+	);
+	const second = run('goto https://example.org', {
+		args: ['--name', 'agent-one'],
+		env: {
+			BROWSERMCP_STATE_DIR: stateDir,
+			FAKE_SSH_TABS: '* 4242 "Example" — https://example.org (yours, active)'
+		}
+	});
+	check(
+		'a later goto selects the saved tab first',
+		second.status === 0 && second.sent[0] === 'tab select 4242\ngoto https://example.org',
+		JSON.stringify(second.sent)
+	);
+	check('the internal tab list is not printed to the caller', !second.stdout.includes('Example'), second.stdout.trim());
+	const read = run('get text', {
+		args: ['--name', 'agent-one'],
+		env: { BROWSERMCP_STATE_DIR: stateDir }
+	});
+	check('a later read batch also uses the saved tab', read.status === 0 && read.sent[0] === 'tab select 4242\nget text', JSON.stringify(read.sent));
+	check('a read batch does not run an extra tab list', read.sent.length === 1, JSON.stringify(read.sent));
+}
+{
+	// A tab closed between calls: the saved id is dropped and the batch runs again without the select.
+	const stateDir = join(workDir, 'state-stale-tab');
+	mkdirSync(stateDir, { recursive: true });
+	writeFileSync(join(stateDir, 'agent-stale.json'), '{"tabId":9999}\n');
+	const r = run('goto https://example.com', {
+		args: ['--name', 'agent-stale'],
+		env: {
+			BROWSERMCP_STATE_DIR: stateDir,
+			FAKE_SSH_MISSING_TAB: '9999',
+			FAKE_SSH_TABS: '* 7777 "New" — https://example.com (yours, active)'
+		}
+	});
+	check(
+		'a missing saved tab makes the wrapper retry the batch without the select',
+		r.status === 0 && r.sent[0] === 'tab select 9999\ngoto https://example.com' && r.sent[1] === 'goto https://example.com',
+		JSON.stringify(r.sent)
+	);
+	check('the retry replaces the dead saved tab', readFileSync(join(stateDir, 'agent-stale.json'), 'utf8').includes('7777'), r.stderr.trim());
+}
+{
+	// "tab new" is refused while the agent's saved tab is still open.
+	const stateDir = join(workDir, 'state-tab-new');
+	mkdirSync(stateDir, { recursive: true });
+	writeFileSync(join(stateDir, 'agent-two.json'), '{"tabId":4242}\n');
+	const r = run('tab new https://example.com', {
+		args: ['--name', 'agent-two'],
+		env: { BROWSERMCP_STATE_DIR: stateDir, FAKE_SSH_TABS: '* 4242 "Mine" — https://example.com (yours, active)' }
+	});
+	check(
+		'tab new is refused while the agent tab is open',
+		r.status === 1 && r.stderr.includes('would open a second tab'),
+		`status ${r.status} ${r.stderr.trim()}`
+	);
+	check('the refused tab new is not sent to the browser', r.sent.length === 1 && r.sent[0] === 'tab list', JSON.stringify(r.sent));
+}
+{
+	// If the saved tab is gone, "tab new" is allowed again.
+	const stateDir = join(workDir, 'state-tab-new-gone');
+	mkdirSync(stateDir, { recursive: true });
+	writeFileSync(join(stateDir, 'agent-three.json'), '{"tabId":4242}\n');
+	const r = run('tab new https://example.com', {
+		args: ['--name', 'agent-three'],
+		env: { BROWSERMCP_STATE_DIR: stateDir, FAKE_SSH_TABS: '* 5555 "New" — https://example.com (yours, active)' }
+	});
+	check(
+		'tab new is allowed when the saved tab is gone',
+		r.status === 0 && r.sent.some((line) => line === 'tab new https://example.com'),
+		JSON.stringify(r.sent)
+	);
+}
+{
+	const r = run('tab new https://a.example\ntab new https://b.example');
+	check('a batch with two tab new commands is rejected', r.status === 2 && r.sent.length === 0, `status ${r.status} sent ${r.sent.length}`);
+	const m = run('goto https://a.example\ntab new https://b.example');
+	check(
+		'a batch mixing goto and tab new is rejected',
+		m.status === 2 && m.sent.length === 0 && /open only one new tab/.test(m.stderr),
+		m.stderr.trim()
+	);
+}
+{
+	// Closing a tab opened by an earlier call fails, with a clear note about the ownership rule.
+	const stateDir = join(workDir, 'state-close');
+	mkdirSync(stateDir, { recursive: true });
+	writeFileSync(join(stateDir, 'agent-four.json'), '{"tabId":4242}\n');
+	const r = run('tab close 4242', {
+		args: ['--name', 'agent-four'],
+		env: { BROWSERMCP_STATE_DIR: stateDir, FAKE_SSH_CLOSE_ERROR: '1' }
+	});
+	check(
+		'a close from a later call exits with the browser error',
+		r.status === 1 && r.sent[0] === 'tab select 4242\ntab close 4242',
+		JSON.stringify(r.sent)
+	);
+	check(
+		'the close error explains why a later call cannot close the tab',
+		r.stderr.includes('opened by an earlier call') && r.stderr.includes('Close it in Chrome'),
+		r.stderr.trim()
+	);
 }
 
 rmSync(workDir, { recursive: true, force: true });
